@@ -550,7 +550,7 @@ def api_fs(dir: str = Query(""), limit: int = Query(240), offset: int = Query(0)
     is_library_root = (
         not dir
         or (resolved == Path("/") if resolved is not None else False)
-        or (osplat.IS_MAC and resolved == Path("/Volumes"))
+        or (osplat.IS_MAC and resolved == Path("/Volumes").resolve())
     )
     if is_library_root:
         return {"dir": "", "crumbs": [], "roots": _root_cards(), "subdirs": [], "assets": [],

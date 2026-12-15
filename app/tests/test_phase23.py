@@ -132,9 +132,13 @@ def test_fine_tag_retry_tiering(client, tmp_path_factory, monkeypatch):
 
 
 # ── 3-1/3-2/3-3 白名单 ─────────────────────────────────────────────────
+_SYSTEM = os.environ.get("SystemRoot", "/etc")
+_PROGRAMS = os.environ.get("ProgramFiles", "/usr/local")
+
+
 def test_fs_browse_whitelist(client):
-    assert client.get("/api/fs", params={"dir": "/etc"}).status_code == 403
-    assert client.get("/api/fs", params={"dir": "/usr/local"}).status_code == 403
+    assert client.get("/api/fs", params={"dir": _SYSTEM}).status_code == 403
+    assert client.get("/api/fs", params={"dir": _PROGRAMS}).status_code == 403
 
 
 def test_macos_volumes_is_same_library_root(client, monkeypatch):
@@ -142,6 +146,7 @@ def test_macos_volumes_is_same_library_root(client, monkeypatch):
     from app.core import osplat
 
     monkeypatch.setattr(osplat, "IS_MAC", True)
+    monkeypatch.setattr(osplat, "IS_WIN", False)
     home = client.get("/api/fs").json()
     volumes_root = client.get("/api/fs", params={"dir": "/Volumes"}).json()
 
@@ -175,17 +180,17 @@ def test_library_home_omits_hidden_root_cards(monkeypatch, tmp_path):
 
 def test_ref_file_whitelist(client):
     t = client.post("/api/tags", json={"name": "白名单测试词", "category": "内容"}).json()
-    r = client.post(f"/api/tag/{t['id']}/ref_file", json={"path": "/etc/passwd"})
+    r = client.post(f"/api/tag/{t['id']}/ref_file", json={"path": os.path.join(_SYSTEM, "passwd")})
     assert r.status_code == 400      # 先挡扩展名
-    r = client.post(f"/api/tag/{t['id']}/ref_file", json={"path": "/etc/evil.jpg"})
+    r = client.post(f"/api/tag/{t['id']}/ref_file", json={"path": os.path.join(_SYSTEM, "evil.jpg")})
     assert r.status_code == 403      # 再挡范围
     client.delete(f"/api/tag/{t['id']}")
 
 
 def test_export_target_whitelist(client):
-    r = client.post("/api/export", json={"type": "original", "targets": [], "target": "/usr/local/x"})
+    r = client.post("/api/export", json={"type": "original", "targets": [], "target": os.path.join(_PROGRAMS, "x")})
     assert r.status_code == 403
-    assert client.post("/api/ai_export", json={"target": "/usr/local/x"}).status_code == 404
+    assert client.post("/api/ai_export", json={"target": os.path.join(_PROGRAMS, "x")}).status_code == 404
 
 
 # ── 局域网访问判定（纯函数单测） ───────────────────────────────────────

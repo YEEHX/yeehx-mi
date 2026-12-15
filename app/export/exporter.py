@@ -379,7 +379,7 @@ def _write_output(destination: Path, options: dict, src: Path | None, recipe: st
                 raise RuntimeError("导出未生成完整文件")
             if src and {"path": str(src), **_file_signature(src)} != source:
                 raise RuntimeError("导出期间原素材已变化，请重试")
-            with staging.open("rb") as handle:
+            with staging.open('r+b') as handle:
                 os.fsync(handle.fileno())
             if options.get("_task_id"):
                 tasks.checkpoint(options["_task_id"])

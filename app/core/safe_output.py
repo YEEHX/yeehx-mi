@@ -23,7 +23,7 @@ def publish_copy(source: Path, destination: Path, producer, prepared, checkpoint
     staging = Path(name)
     try:
         result = producer(staging)
-        with staging.open('rb') as handle:
+        with staging.open('r+b') as handle:
             os.fsync(handle.fileno())
         for i in range(100_000):
             checkpoint()

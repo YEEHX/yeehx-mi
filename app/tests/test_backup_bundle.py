@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import closing
 import zipfile
@@ -259,7 +260,7 @@ def test_backup_bundle_api_rejects_system_destination(cfg, monkeypatch):
     monkeypatch.setattr(routes, "get_cfg", lambda: cfg)
     monkeypatch.setattr(routes.db, "_db_path", lambda: cfg.db_path)
     with TestClient(app) as client:
-        assert client.post("/api/backup/bundle", json={"destination": "/etc/miying-backups"}).status_code == 403
+        assert client.post("/api/backup/bundle", json={"destination": str(Path(os.environ.get("SystemRoot", "/etc")) / "miying-backups")}).status_code == 403
 
 
 def test_restore_targets_confirmed_active_override_not_default_database(cfg, tmp_path, monkeypatch):

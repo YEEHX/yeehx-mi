@@ -362,7 +362,9 @@ def config_for(purpose, snapshot=None, cfg=None):
         if not path.is_file():
             raise ValueError('任务原有模型快照缺失；请核对配置后新建任务')
         data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != ident:
+        # Older Windows writers converted the canonical LF document to CRLF.
+        if (hashlib.sha256(data).hexdigest() != ident
+                and hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest() != ident):
             raise ValueError('任务模型快照已变化；未改用当前模型')
         saved = json.loads(data)
         fixed = _connection_config(saved, saved['model'], cfg)

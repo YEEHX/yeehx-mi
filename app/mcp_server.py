@@ -320,7 +320,7 @@ def _get_proxy(aid: str, source: Path) -> Path:
                 raise RuntimeError("代理片校验失败，未提供不完整文件")
             if {"path": str(source.resolve()), **_signature(source)} != source_state:
                 raise RuntimeError("转码期间原素材已变化，请重新获取")
-            with staging.open("rb") as handle:
+            with staging.open('r+b') as handle:
                 os.fsync(handle.fileno())
             os.replace(staging, proxy)
             receipt_tmp.write_text(json.dumps({"source": source_state, "recipe": recipe,

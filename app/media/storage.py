@@ -43,13 +43,8 @@ def workspace(purpose: str = "decode"):
 
 
 def _alive(pid: int) -> bool:
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except (PermissionError, ValueError, TypeError):
-        return True
+    from app.core import osplat
+    return osplat.process_alive(pid)
 
 
 def _owned_active(path: Path) -> bool:

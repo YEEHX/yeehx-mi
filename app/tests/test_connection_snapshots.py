@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import hashlib
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -49,7 +50,9 @@ def test_queued_quick_scan_snapshot_survives_edit_restart_and_hides_key(cfg, tmp
         snap = old['ai_snapshot']
         assert 'private-test-secret' not in json.dumps(old)
         saved = cfg.out_dir / 'model_snapshots' / (snap['id'] + '.json')
-        assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+        assert hashlib.sha256(saved.read_bytes()).hexdigest() == saved.stem
+        if os.name != "nt":
+            assert stat.S_IMODE(saved.stat().st_mode) == 0o600
         connections.save_settings(named('vision-b', 'changed-private-key'))
         cfg.save_model_settings({'provider': 'api', 'api_model': 'legacy-online', 'api_base_url': 'https://example.invalid/v1', 'api_key': 'legacy-secret'})
         # A legacy settings edit leaves dedicated feature routes unchanged.

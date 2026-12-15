@@ -17,6 +17,7 @@ import pytest
 from PIL import Image
 
 from app import db
+from app.core import osplat
 from app.core import assets, files, folders, inheritance, search, tags
 from app.media import cancellation, metadata
 
@@ -175,13 +176,12 @@ def test_cancel_only_terminates_owned_preview_child(tmp_path):
         cancel.set()
         with pytest.raises(cancellation.PreviewCancelled):
             first.result(timeout=2)
-        with pytest.raises(ProcessLookupError):
-            os.kill(int(cancelled_pid.read_text()), 0)
-        os.kill(int(kept_pid.read_text()), 0)
+        assert not osplat.process_alive(int(cancelled_pid.read_text()))
+        assert osplat.process_alive(int(kept_pid.read_text()))
         assert second.result(timeout=5).returncode == 0
 
 
-def test_frame_http_handler_disconnect_stops_decoder(tmp_path, monkeypatch):
+def test_frame_http_handler_disconnect_stops_decoder(library, tmp_path, monkeypatch):
     from app import main
     from app.routers import previews as preview_routes
     from fastapi import HTTPException
@@ -204,8 +204,7 @@ def test_frame_http_handler_disconnect_stops_decoder(tmp_path, monkeypatch):
     with pytest.raises(HTTPException) as caught:
         asyncio.run(main.api_asset_frame_at("asset", Request(), 0, 640))
     assert caught.value.status_code == 499
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(pid_file.read_text()), 0)
+    assert not osplat.process_alive(int(pid_file.read_text()))
 
 
 def test_real_frame_cache_invalidates_source_rewrite_with_preserved_mtime(library, tmp_path, monkeypatch):

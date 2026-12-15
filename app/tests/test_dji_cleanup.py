@@ -85,7 +85,7 @@ def test_confirm_required_ids_and_source_changes_rejected(tmp_path):
 
 def test_move_receipts_restore_collision_and_original_hash(tmp_path, monkeypatch):
     trash = fake_trash(monkeypatch, tmp_path)
-    folder = tmp_path/'含"引号目录'
+    folder = tmp_path / ('含“引号”目录' if os.name == 'nt' else '含"引号目录')
     originals=[]
     for sub in ('one','two'):
         originals.append(movie(folder/sub/'DJI_001.MP4', b'original-content'))
