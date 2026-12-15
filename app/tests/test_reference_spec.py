@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -32,9 +33,13 @@ def run_job(info):
 
 
 @pytest.fixture(autouse=True)
-def setup():
-    db.init_db()
-    jobs.register()
+def setup(isolated_job_modules, monkeypatch):
+    # This suite explicitly drives _run_task, so it cannot share its queue with
+    # the application pumps started by other modules' live TestClients.
+    private_db, private_tasks, private_jobs = isolated_job_modules(jobs)
+    module = sys.modules[__name__]
+    for name, value in (("db", private_db), ("tasks", private_tasks), ("jobs", private_jobs)):
+        monkeypatch.setattr(module, name, value)
 
 
 def test_four_views_png_crop_is_exact_and_source_unchanged(tmp_path):
@@ -293,7 +298,9 @@ def test_cancel_during_encode_never_publishes_partial(tmp_path, monkeypatch):
 def test_checklist_api_only_writes_after_explicit_request(tmp_path, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from app.routers.reference_spec import router
+    from app.routers import reference_spec as routes
+    monkeypatch.setattr(routes, "jobs", jobs)
+    router = routes.router
     from app.core import osplat
     app = FastAPI(); app.include_router(router)
     client = TestClient(app)
@@ -316,10 +323,12 @@ def test_checklist_api_only_writes_after_explicit_request(tmp_path, monkeypatch)
     assert len(list(report.parent.glob('*.csv'))) == 1
 
 
-def test_tool_presets_and_route_validation():
+def test_tool_presets_and_route_validation(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from app.routers.reference_spec import router
+    from app.routers import reference_spec as routes
+    monkeypatch.setattr(routes, "jobs", jobs)
+    router = routes.router
     app = FastAPI(); app.include_router(router)
     client = TestClient(app)
     data = client.get('/api/reference-spec/presets').json()
