@@ -25,8 +25,8 @@ def _fresh_cfg(tmp_path=None):
 def test_setup_status_first_run_when_empty():
     """空库 + 无标记 = 首跑；返回环境探测字段。"""
     from app import db
-    has_assets = bool(db.connect().execute("SELECT 1 FROM assets LIMIT 1").fetchone())
     _fresh_cfg()
+    has_assets = bool(db.connect().execute("SELECT 1 FROM assets LIMIT 1").fetchone())
     d = client.get("/api/setup/status").json()
     assert d["first_run"] == (not has_assets)
     assert "ollama_alive" in d and "arch" in d and "has_api_key" in d

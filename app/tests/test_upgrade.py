@@ -150,3 +150,19 @@ def test_cleanup_refuses_if_library_still_there(fresh_env, client, monkeypatch):
     (old / "app" / "out" / "miying.sqlite").write_bytes(b"resurrected")
     r = client.post("/api/upgrade/cleanup", json={})
     assert r.status_code == 409
+
+
+def test_failed_upgrade_keeps_both_libraries_usable(fresh_env, client, monkeypatch):
+    old = _make_old_install(fresh_env, n_assets=4)
+    source = old / "app" / "out" / "miying.sqlite"
+    def fail_migration(connection):
+        raise sqlite3.DatabaseError("injected staging failure")
+    with monkeypatch.context() as blocked:
+        blocked.setattr(db, "_init_connection", fail_migration)
+        result = client.post("/api/upgrade/migrate", json={"path": str(old)})
+        assert result.status_code == 409
+    assert source.is_file() and (source.parent / "thumbs" / "t1.jpg").is_file()
+    assert db.connect().execute("SELECT COUNT(*) FROM assets").fetchone()[0] == 0
+    assert db.connect().execute("PRAGMA quick_check").fetchone()[0] == "ok"
+    retry = client.post("/api/upgrade/migrate", json={"path": str(old)})
+    assert retry.status_code == 200 and retry.json()["assets"] == 4

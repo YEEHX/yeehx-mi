@@ -14,7 +14,13 @@ from app.tests.test_semantic_service import _one_click_cfg, _select_embedding
 
 
 @pytest.fixture
-def library(tmp_path, monkeypatch):
+def library(tmp_path, request):
+    # Older TestClient fixtures can leave the scheduler on a different DB.
+    # Stop it before rebinding the clock/DB and restore it after fixture teardown.
+    if service._AUTO_THREAD and service._AUTO_THREAD.is_alive():
+        service.stop_auto_index()
+        request.addfinalizer(service.start_auto_index)
+    monkeypatch = request.getfixturevalue('monkeypatch')
     db.close_local()
     monkeypatch.setenv('YEEHX_DB', str(tmp_path / 'library.sqlite'))
     db.init_db()

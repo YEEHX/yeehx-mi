@@ -103,9 +103,9 @@ web/index.html     界面（CSS 变量主题 + 五入口 + lightbox + 任务条 
 tests/             自动化测试（YEEHX_MOCK=1，不连模型不碰真实数据）
 ```
 
-## MCP / 微信（Hermes）
+## 接入 AI 剪辑工作流（MCP）
 
-觅影自带 MCP server（stdio）：`miying_search / preview / get_original / export / status / reveal` 六个工具，全是薄壳调本地 HTTP API——觅影没开会自动拉起。超过微信上限（默认 950MB，`MIYING_WECHAT_LIMIT_MB` 可调）的视频自动转 1080p 代理片，缓存 20GB 上限按 LRU 淘汰。
+觅影提供本机 stdio 服务。按分镜用 `miying_search` 选片、`miying_preview` 看预览，确认素材 ID 后用 `miying_export` 复制原件或 `miying_export_frame` 导出一帧。还可用 `miying_status` 查状态、`miying_reveal` 定位文件、`miying_get_original` 获取原件。
 Hermes 接入：MCP 的 command 指向 `app/mcp_run.sh`；配套技能 `app/hermes/miying/SKILL.md` 复制到 `~/.hermes/skills/media/miying/`（让模型遇到"觅影/找素材"时走 MCP 工具而不是自己写脚本）。细节见 `app/Hermes接入觅影.md`。
 
 ## 接口分组（UI 用 / Agent 用）

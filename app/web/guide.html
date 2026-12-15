@@ -66,8 +66,8 @@ kbd,code{display:inline-flex;align-items:center;min-height:23px;padding:1px 7px;
   <header class="hero">
     <div>
       <div class="eyebrow">MIYING GUIDE · v3.0.0</div>
-      <h1>让 AI 看懂每一段拍摄，让人和 Agent 都能一句话找到镜头。</h1>
-      <p class="lead">觅影把图片和视频理解成可管理的描述与标签：拍了什么、在哪里拍、有没有地标、天气与氛围怎样、用了什么拍法。你也可以手动补充和修正。整理后的资料库既能供你自然语言搜索，也能让 Agent 按条件调用素材，接入自动选片、生产和剪辑工作流。原始媒体始终只读。</p>
+      <h1>那天的晚霞，到底在哪块硬盘？</h1>
+      <p class="lead">给摄影师的本地 AI 素材库。找回拍过的镜头，取一帧做 AI 底图，把选好的原片交给剪辑。 试着搜「长江 晚霞 航拍」，把鼠标移到卡片上，左右扫一遍。找到太阳穿过桥塔的一刻，停下来，导出这一帧。</p>
     </div>
     <div class="hero-brand">
       <div class="brand-person">
@@ -90,7 +90,7 @@ kbd,code{display:inline-flex;align-items:center;min-height:23px;padding:1px 7px;
   </nav>
 
   <section class="section" id="v3">
-<div class="section-head"><div class="num">3.0</div><div><h2>从找回一帧到交付一场戏</h2>
+<div class="section-head"><div class="num">3.0</div><div><h2>从硬盘里的原片，到能用的镜头</h2>
 <p>从公开版 v2.1.2 升级后，先试试卡片扫视、时间码片段和图片找素材。要交给剪辑师时，把整素材和片段放进同一个项目。</p></div></div>
 <div class="tip">旧版用户请先停止旧版并单独备份 <code>app/out</code>。新版解压在旧版旁边，首次进入按提示搬家。核对项目、标签和星级后再考虑清理旧版。</div>
 <p class="muted">以下为界面动效演示。点播放可暂停、重播或全屏。识别结果和任务用时仅作示例。</p>
@@ -389,6 +389,14 @@ kbd,code{display:inline-flex;align-items:center;min-height:23px;padding:1px 7px;
 
   <section class="section" id="faq">
     <div class="section-head"><div class="num">12</div><div><h2>第一次使用最容易困惑的问题</h2><p class="muted">每个问题先给直接答案，再解释原因和正确做法。</p></div></div>
+    <h3>我只记得画面，能找到胜利街的路牌吗？</h3>
+    <p>在已打标的素材里先搜「胜利街」。没有结果，试试「汉口 街景 路牌」。路牌只出现了一瞬间时，代表帧可能没拍到它。扫视候选原片，找到字最清楚的一帧，用「画面文字」提取并核对，或手动加上「胜利街」标签。</p>
+    <h3>从 Log 原片取一张 AI 底图，要转码整条视频吗？</h3>
+    <p>原片可解码就能直接取帧。先按拍摄模式核对还原 LUT，在大图中暂停，点「导出此帧·4K」，拿到长边不超过 3840 像素的 JPG。卡片扫视显示的是原片，颜色以应用 LUT 后的预览为准。</p>
+    <h3>怎么把素材交给剪辑？</h3>
+    <p>在 macOS 觅影桌面窗口中，单条可以直接拖进 Final Cut Pro。多条先加入项目，按需要筛选、勾选，整组拖出或点「复制文件」。要保留片段的入点和出点，请用「导出所选 → 送到 Final Cut」。</p>
+    <h3>商品自动剪辑能用上我的硬盘吗？</h3>
+    <p>可以。给商品、景别和动作打标，让支持 MCP 的助手按分镜查询，比如「包装正面、开箱、产品细节各找三条特写」。先看预览，确认后将原片交给剪辑流程。在 Mac 上先运行一次觅影，再让助手通过 <code>/bin/bash</code> 启动 <code>app/mcp_run.sh</code>。脚本请使用完整路径。</p>
     <h3>什么样的人最适合使用觅影？</h3>
     <p><strong>如果你已经记不住“以前拍过什么、放在哪块硬盘”，觅影就开始有价值了。</strong>它适合拥有大量原创图片和视频的摄影师、摄像师、剪辑师及小型内容团队，尤其适合多年素材分散在多块硬盘、灰片与直出混放、同一批镜头会被不同项目反复使用的情况。如果只有几十条临时素材，直接用 Finder 往往更简单。</p>
     <h3>卡片已经能直接预览原片，为什么还要快扫？</h3>
