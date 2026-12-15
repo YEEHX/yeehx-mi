@@ -7,6 +7,7 @@ from __future__ import annotations
 import time
 
 import cv2
+from app.media.frames import imwrite_u
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -29,7 +30,7 @@ def media(client, tmp_path_factory):
     for i in range(3):
         img = np.full((240, 320, 3), 60 + i * 40, np.uint8)
         cv2.putText(img, f"D{i}", (40, 120), cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 3)
-        cv2.imwrite(str(d / f"CLIP0{i}.jpg"), img)
+        assert imwrite_u(str(d / f"CLIP0{i}.jpg"), img)
     r = client.post("/api/scan/quick_import", json={"root_path": str(d)})
     assert r.status_code == 200
     _wait_tasks(client)

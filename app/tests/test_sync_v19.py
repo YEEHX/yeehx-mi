@@ -7,6 +7,7 @@ import os
 import time
 
 import cv2
+from app.media.frames import imwrite_u
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -28,7 +29,7 @@ def _mk(d, name):
     shade = (sum(ord(c) for c in name) * 37) % 200 + 20
     img = np.full((240, 320, 3), shade, np.uint8)
     cv2.putText(img, name[:6], (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 3)
-    cv2.imwrite(str(d / f"{name}.jpg"), img)
+    assert imwrite_u(str(d / f"{name}.jpg"), img)
     return d / f"{name}.jpg"
 
 

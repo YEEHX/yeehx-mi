@@ -7,6 +7,7 @@ import os
 import time
 
 import cv2
+from app.media.frames import imwrite_u
 import numpy as np
 import pytest
 from app.ai.connections import snapshot_for
@@ -26,7 +27,7 @@ def _mk(d, name):
     d.mkdir(parents=True, exist_ok=True)
     img = np.full((240, 320, 3), 90, np.uint8)
     cv2.putText(img, name[:6], (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 3)
-    cv2.imwrite(str(d / f"{name}.jpg"), img)
+    assert imwrite_u(str(d / f"{name}.jpg"), img)
     return d / f"{name}.jpg"
 
 

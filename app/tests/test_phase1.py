@@ -9,6 +9,7 @@ import os
 import time
 
 import cv2
+from app.media.frames import imwrite_u
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -28,7 +29,7 @@ def _mk_media(d, names):
     for i, n in enumerate(names):
         img = np.full((240, 320, 3), 50 + i * 30, np.uint8)
         cv2.putText(img, n[:6], (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 3)
-        cv2.imwrite(str(d / f"{n}.jpg"), img)
+        assert imwrite_u(str(d / f"{n}.jpg"), img)
 
 
 def _wait_tasks(client, timeout=120):

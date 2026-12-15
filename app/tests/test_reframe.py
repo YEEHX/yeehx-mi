@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import cv2
+from app.media.frames import imwrite_u
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -97,7 +98,7 @@ def test_reframe_cancel_clears(client, tmp_path_factory):
 def test_reframe_rejects_photo(client, tmp_path_factory):
     root = tmp_path_factory.mktemp("照片盘") / "图"
     root.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(root / "p.jpg"), np.full((240, 320, 3), 120, np.uint8))
+    assert imwrite_u(str(root / "p.jpg"), np.full((240, 320, 3), 120, np.uint8))
     d = client.get("/api/fs", params={"dir": str(root)}).json()
     aid = d["assets"][0]["asset_id"]
     assert client.get(f"/api/asset/{aid}/frame_candidates").status_code == 400, "照片不该能换帧"

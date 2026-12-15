@@ -5,6 +5,7 @@ import os
 import asyncio
 import io
 import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import threading
@@ -133,7 +134,7 @@ def test_facet_cache_invalidation_for_local_worker_and_external_writes(library):
     with ThreadPoolExecutor(max_workers=1) as worker:
         worker.submit(lambda: assets.set_fields(aid, score=2)).result()
     assert search.search_facets()["facets"]["score"][0]["value"] == "2"
-    with sqlite3.connect(path) as external:
+    with closing(sqlite3.connect(path)) as external, external:
         external.execute("UPDATE assets SET score=5 WHERE asset_id=?", (aid,))
     assert search.search_facets()["facets"]["score"][0]["value"] == "5"
     folders.set_meta(fid, hidden=1)

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import cv2
+from app.media.frames import imwrite_u
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -34,7 +35,7 @@ def media_dir(tmp_path_factory) -> Path:
     for i in range(3):
         img = np.full((240, 320, 3), 40 + i * 50, np.uint8)
         cv2.putText(img, f"F{i}", (40, 120), cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 3)
-        cv2.imwrite(str(sub / f"DSC0{i}.jpg"), img)
+        assert imwrite_u(str(sub / f"DSC0{i}.jpg"), img)
     return d
 
 
@@ -301,7 +302,7 @@ def test_clear_folder_target_full_tree(client, tmp_path_factory):
     sub.mkdir(parents=True)
     for i in range(2):
         img = np.full((200, 280, 3), 90 + i * 30, np.uint8)
-        cv2.imwrite(str(sub / f"CL{i}.jpg"), img)
+        assert imwrite_u(str(sub / f"CL{i}.jpg"), img)
     client.post("/api/scan/quick_import", json={"root_path": str(root), "mode": "full"})
     wait_tasks(client)
     # 给文件夹挂继承标签 + 给素材挂手动标签

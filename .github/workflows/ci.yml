@@ -36,6 +36,8 @@ jobs:
         shell: python
         run: |
           from pathlib import Path
+          import sys
+          sys.path.insert(0,str(Path.cwd()))
           import pytest
           sources=sorted(Path('app/tests').glob('test_*.py'))
           bounds=['test_a','test_d','test_n','test_pipeline','test_reference_search','test_setup','zz']

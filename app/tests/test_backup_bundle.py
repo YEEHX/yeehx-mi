@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,7 +44,7 @@ def cfg(tmp_path, monkeypatch):
     cfg.app_settings_path.write_text(json.dumps({"ui_theme": "gold", "lan_token": "PRIVATE_LAN_TOKEN", "lan_access": True}))
     cfg.model_settings_path.write_text(json.dumps({"api_key": FAKE_EXISTING_SECRET}))
     cfg.luts_user_path.write_text(json.dumps(cfg._user_luts()))
-    with sqlite3.connect(cfg.db_path) as conn:
+    with closing(sqlite3.connect(cfg.db_path)) as conn, conn:
         conn.executescript(db.SCHEMA)
         conn.execute(f"PRAGMA user_version={db.SCHEMA_VERSION}")
         conn.execute("INSERT INTO volumes(volume_id,name) VALUES ('v','Test')")
@@ -56,7 +57,7 @@ def cfg(tmp_path, monkeypatch):
 
 
 def _count(cfg):
-    with sqlite3.connect(cfg.db_path) as conn:
+    with closing(sqlite3.connect(cfg.db_path)) as conn, conn:
         return conn.execute("SELECT count(*) FROM assets").fetchone()[0]
 
 
@@ -108,7 +109,7 @@ def test_changed_archive_cannot_use_previous_preview(cfg):
 @pytest.mark.parametrize("thumbs", [False, True])
 def test_staging_is_non_destructive_and_startup_restores_cancelled_jobs(cfg, thumbs):
     made, preview = _stage(cfg, thumbs=thumbs)
-    with sqlite3.connect(cfg.db_path) as conn:
+    with closing(sqlite3.connect(cfg.db_path)) as conn, conn:
         conn.execute("INSERT INTO assets(asset_id,note) VALUES ('new','current extra')")
     (cfg.refimg_dir / "reference.jpg").write_bytes(b"changed after backup")
     assert _count(cfg) == 2 and bundles.pending_restore(cfg)["requires_restart"]
@@ -116,11 +117,11 @@ def test_staging_is_non_destructive_and_startup_restores_cancelled_jobs(cfg, thu
     assert result["ok"] and result["restored"] and _count(cfg) == 1
     assert (cfg.refimg_dir / "reference.jpg").read_bytes() == b"reference resource"
     assert (cfg.thumbs_dir / "asset.jpg").exists() == thumbs
-    with sqlite3.connect(cfg.db_path) as conn:
+    with closing(sqlite3.connect(cfg.db_path)) as conn, conn:
         assert conn.execute("SELECT status FROM tasks").fetchone()[0] == "cancelled"
         assert conn.execute("SELECT status FROM task_items").fetchone()[0] == "cancelled"
         assert bool(conn.execute("SELECT thumb_path FROM assets").fetchone()[0]) == thumbs
-    with sqlite3.connect(result["rollback_database"]) as conn:
+    with closing(sqlite3.connect(result["rollback_database"])) as conn, conn:
         assert conn.execute("SELECT count(*) FROM assets").fetchone()[0] == 2
     app = json.loads(cfg.app_settings_path.read_text())
     assert app["lan_access"] is False and app["lan_write_access"] is False and app["lan_token"] == ""
@@ -161,7 +162,7 @@ def test_path_traversal_manifest_is_rejected(cfg, tmp_path):
 
 def test_failed_resource_replace_rolls_back_database_and_original_resources(cfg, monkeypatch):
     _stage(cfg)
-    with sqlite3.connect(cfg.db_path) as conn:
+    with closing(sqlite3.connect(cfg.db_path)) as conn, conn:
         conn.execute("INSERT INTO assets(asset_id) VALUES ('keep-current')")
     before = (cfg.refimg_dir / "reference.jpg").read_bytes()
     replace = bundles.os.replace
@@ -187,7 +188,7 @@ def test_cancel_staged_restore_keeps_live_database(cfg):
 
 def test_restore_preview_rejects_newer_database_schema(cfg):
     from app import db
-    with sqlite3.connect(cfg.db_path) as conn:
+    with closing(sqlite3.connect(cfg.db_path)) as conn, conn:
         conn.execute(f"PRAGMA user_version={db.SCHEMA_VERSION + 1}")
     with pytest.raises(ValueError, match="更新版本"):
         bundles.create_bundle(cfg)
@@ -195,7 +196,7 @@ def test_restore_preview_rejects_newer_database_schema(cfg):
 
 def test_next_startup_rolls_back_an_interrupted_apply(cfg, monkeypatch):
     _stage(cfg)
-    with sqlite3.connect(cfg.db_path) as conn:
+    with closing(sqlite3.connect(cfg.db_path)) as conn, conn:
         conn.execute("INSERT INTO assets(asset_id) VALUES ('survives-crash')")
     replace = bundles.os.replace
     def crash(src, dst):
@@ -265,17 +266,17 @@ def test_restore_targets_confirmed_active_override_not_default_database(cfg, tmp
     import shutil
     override = tmp_path / "active.sqlite"
     shutil.copy2(cfg.db_path, override)
-    with sqlite3.connect(override) as conn:
+    with closing(sqlite3.connect(override)) as conn, conn:
         conn.execute("INSERT INTO assets(asset_id) VALUES ('active-only')")
     monkeypatch.setenv("YEEHX_DB", str(override))
     made = bundles.create_bundle(cfg, source=override)
     preview = bundles.preview_restore(cfg, made["path"])
     assert preview["target_database"] == str(override.resolve())
     bundles.stage_restore(cfg, preview["preview_id"], confirm="YEEHX")
-    with sqlite3.connect(override) as conn:
+    with closing(sqlite3.connect(override)) as conn, conn:
         conn.execute("INSERT INTO assets(asset_id) VALUES ('after-staging')")
     bundles.apply_pending_restore(cfg)
-    with sqlite3.connect(override) as conn:
+    with closing(sqlite3.connect(override)) as conn, conn:
         assert conn.execute("SELECT count(*) FROM assets").fetchone()[0] == 2
     assert _count(cfg) == 1
 

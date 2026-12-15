@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import cv2
+from app.media.frames import imwrite_u
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -36,8 +37,8 @@ def media_dir(tmp_path_factory) -> Path:
     d.mkdir(parents=True)
     big = np.full((3000, 6000, 3), 90, np.uint8)
     cv2.putText(big, "PANO", (200, 1500), cv2.FONT_HERSHEY_SIMPLEX, 20, (255, 255, 255), 30)
-    assert cv2.imwrite(str(d / "big_pano.jpg"), big)
-    assert cv2.imwrite(str(d / "tiny.png"), np.full((600, 800, 3), 150, np.uint8))
+    assert imwrite_u(str(d / "big_pano.jpg"), big)
+    assert imwrite_u(str(d / "tiny.png"), np.full((600, 800, 3), 150, np.uint8))
     ok, buf = cv2.imencode(".jpg", np.full((500, 1000, 3), 60, np.uint8))
     assert ok
     (d / "shot.arw").write_bytes(buf.tobytes())   # 无内嵌预览、rawpy 也解不了 → 走按内容解码兜底

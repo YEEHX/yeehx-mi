@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import json
 import sqlite3
+from contextlib import closing
 import stat
 from pathlib import Path
 
@@ -115,7 +116,7 @@ def test_online_backup_includes_committed_wal_rows(tmp_path):
         assert result.path == target.resolve()
         assert result.size > 0 and result.quick_check == "ok"
         assert verify_backup(target) == "ok"
-        with sqlite3.connect(target) as copied:
+        with closing(sqlite3.connect(target)) as copied, copied:
             assert copied.execute("SELECT value FROM items ORDER BY id").fetchall() == [
                 ("一",), ("二",), ("三",),
             ]
@@ -127,7 +128,7 @@ def test_online_backup_includes_committed_wal_rows(tmp_path):
 
 def test_online_backup_refuses_overwrite_and_same_file(tmp_path):
     source = tmp_path / "live.sqlite"
-    with sqlite3.connect(source) as conn:
+    with closing(sqlite3.connect(source)) as conn, conn:
         conn.execute("CREATE TABLE t(x)")
     target = tmp_path / "snapshot.sqlite"
     online_backup(source, target)
@@ -140,7 +141,7 @@ def test_online_backup_refuses_overwrite_and_same_file(tmp_path):
 
 def test_timestamped_backup_does_not_overwrite(tmp_path):
     source = tmp_path / "live.sqlite"
-    with sqlite3.connect(source) as conn:
+    with closing(sqlite3.connect(source)) as conn, conn:
         conn.execute("CREATE TABLE t(x)")
     first = timestamped_backup(source, tmp_path / "backups")
     second = timestamped_backup(source, tmp_path / "backups")

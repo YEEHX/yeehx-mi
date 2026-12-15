@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import closing
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -33,7 +34,7 @@ def verify_backup(path: str | Path) -> str:
     target = Path(path)
     if not target.is_file():
         raise FileNotFoundError(target)
-    with sqlite3.connect(_readonly_uri(target), uri=True, timeout=30) as conn:
+    with closing(sqlite3.connect(_readonly_uri(target), uri=True, timeout=30)) as conn, conn:
         row = conn.execute("PRAGMA quick_check").fetchone()
     result = str(row[0] if row else "")
     if result.lower() != "ok":
@@ -69,9 +70,9 @@ def online_backup(
         # SQLite 创建文件前先用 0600 占位，避免受宽松 umask 影响。
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
-        with sqlite3.connect(_readonly_uri(source_path), uri=True, timeout=60) as src:
+        with closing(sqlite3.connect(_readonly_uri(source_path), uri=True, timeout=60)) as src, src:
             src.execute("PRAGMA busy_timeout=60000")
-            with sqlite3.connect(str(tmp), timeout=60) as dst:
+            with closing(sqlite3.connect(str(tmp), timeout=60)) as dst, dst:
                 src.backup(dst, pages=1024, sleep=0.05)
                 dst.commit()
         check = verify_backup(tmp)

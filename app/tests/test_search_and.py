@@ -1,6 +1,7 @@
 """搜索多词 AND 语义回归（修复：整句和标签名双向包含导致「黄鹤楼 航拍」把所有航拍并进来）。
 语义：每个词各自求命中集（FTS 文本 ∪ 标签/别名），词与词之间取交集。"""
 import cv2
+from app.media.frames import imwrite_u
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -22,7 +23,7 @@ def two_assets(client, tmp_path_factory):
     for name in ("鹤A.jpg", "武B.jpg"):
         img = np.full((240, 320, 3), 90, np.uint8)
         cv2.putText(img, name[:1], (40, 120), cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 3)
-        cv2.imwrite(str(d / name), img)
+        assert imwrite_u(str(d / name), img)
     assets = client.get("/api/fs", params={"dir": str(d)}).json()["assets"]
     assert len(assets) == 2
     a = next(x["asset_id"] for x in assets if x["name"].startswith("鹤"))
@@ -153,7 +154,7 @@ def test_hidden_parent_is_a_search_and_agent_visibility_boundary(client, tmp_pat
     child = parent / "下级素材"
     child.mkdir(parents=True)
     path = child / "隐藏边界唯一素材.jpg"
-    cv2.imwrite(str(path), np.full((120, 180, 3), 128, np.uint8))
+    assert imwrite_u(str(path), np.full((120, 180, 3), 128, np.uint8))
 
     listed = client.get("/api/fs", params={"dir": str(child)}).json()["assets"]
     aid = next(x["asset_id"] for x in listed if x["name"] == path.name)

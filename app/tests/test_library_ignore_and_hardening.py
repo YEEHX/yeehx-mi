@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import closing
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -128,7 +129,7 @@ def test_filesystem_browser_hides_and_refuses_library_bundles(isolated_db):
 
 def test_migration_snapshot_is_private(tmp_path, monkeypatch):
     source = tmp_path / "source.sqlite"
-    with sqlite3.connect(source) as conn:
+    with closing(sqlite3.connect(source)) as conn, conn:
         conn.execute("CREATE TABLE assets(asset_id TEXT PRIMARY KEY)")
         conn.commit()
         backup_root = tmp_path / "private-out"
