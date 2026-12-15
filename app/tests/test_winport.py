@@ -68,7 +68,7 @@ def test_fs_roots_pathsep(tmp_path):
 def test_dialog_endpoints_degrade_not_crash():
     # 文件夹接口用 501 告诉前端“可回退手动输入”；409 专门保留给用户取消。
     assert client.get("/api/dialog/folder").status_code == 501
-    assert client.get("/api/dialog/export_folder").status_code == 409
+    assert client.get("/api/dialog/export_folder").status_code == 501
     assert client.get("/api/dialog/lut_file").status_code == 409
 
 
