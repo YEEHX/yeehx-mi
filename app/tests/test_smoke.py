@@ -22,7 +22,11 @@ pytestmark = [pytest.mark.filterwarnings("ignore"), pytest.mark.usefixtures("ide
 # ── 基座 ──────────────────────────────────────────────────────────────
 @pytest.fixture(scope="session")
 def client():
+    from app import db
     from app.main import app
+    # Earlier fixtures can switch YEEHX_DB while session workers are running.
+    # Re-open the restored test DB across all threads before submitting work.
+    db.adopt_db()
     with TestClient(app) as c:   # 触发 startup：建库、种标签、起任务泵
         yield c
 
