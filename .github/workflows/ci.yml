@@ -37,6 +37,9 @@ jobs:
           python -m ruff check app release
       - name: Validate optional desktop lock
         run: python -m pip install --dry-run --require-hashes -r app/requirements-optional.lock.txt
+      - name: Install macOS desktop dependencies
+        if: runner.os == 'macOS'
+        run: python -m pip install --require-hashes -r app/requirements-optional.lock.txt
       - name: Tests
         run: python -m pytest -q
 

@@ -100,7 +100,9 @@ def test_fine_tag_retry_tiering(client, tmp_path_factory, monkeypatch):
 
     # 临时性错误：退避 2s/4s 后第三次成功
     calls, delays = {"n": 0}, []
-    monkeypatch.setattr(tagging.time, "sleep", lambda s: delays.append(s))
+    # 只替换打标模块里的时钟，避免把后台任务泵的 sleep 也计入退避。
+    from types import SimpleNamespace
+    monkeypatch.setattr(tagging, "time", SimpleNamespace(sleep=delays.append))
 
     def flaky(asset):
         calls["n"] += 1
@@ -343,6 +345,21 @@ def test_reset_db_then_pipeline_runs(client, tmp_path_factory):
     d = client.get("/api/fs", params={"dir": str(root)}).json()
     assert d["assets"], "重置后扫描必须真的登记素材"
     assert d["assets"][0]["status"] == "tagged", "临时原片打标任务必须被泵捡起并完成"
+
+
+def test_reset_preserves_open_reader_and_schema(client):
+    import contextlib
+    import sqlite3
+    from app import db
+
+    with contextlib.closing(sqlite3.connect(str(db._db_path()))) as reader:
+        reader.execute("CREATE TABLE reset_sentinel (id INTEGER)")
+        reader.commit()
+        assert client.post("/api/db/reset", json={"confirm": "YEEHX"}).status_code == 200
+        assert reader.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+        assert reader.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+        assert not reader.execute("SELECT 1 FROM sqlite_master WHERE name='reset_sentinel'").fetchall()
+        assert reader.execute("PRAGMA quick_check").fetchone()[0] == "ok"
 
 
 def test_reset_never_exposes_half_built_db(client):

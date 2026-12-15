@@ -403,7 +403,10 @@ def _migration_backup(conn: sqlite3.Connection, old_version: int, new_version: i
 
 
 def init_db():
-    conn = connect()
+    return _init_connection(connect())
+
+
+def _init_connection(conn: sqlite3.Connection):
     old_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     had_schema = _has_app_schema(conn)
     if had_schema and old_version < SCHEMA_VERSION:
@@ -638,24 +641,32 @@ def close_local():
 def reset_db():
     global _DB_GEN
     with _WRITE_LOCK:
-        database_path = _db_path()
-        close_local()
-        for suffix in ("", "-wal", "-shm"):
-            p = Path(str(database_path) + suffix)
-            if p.exists():
-                p.unlink()
-        # 顺序关键：先在本线程把新库整个建好（建文件+全部表），再切代数。
-        # 反过来切，其他线程会在"新文件已存在但表还没建完"的毫秒窗口里撞上
-        # no such table——任务泵线程曾因此猝死（重置后生图正常、打标永远不来）。
-        conn = init_db()
-        _DB_GEN += 1            # 其他线程下次 connect() 自动换上这个已就绪的新库
-        _LOCAL.gen = _DB_GEN    # 本线程这条新连接登记为新代，不用自废重连
-        return conn
+        # 先在内存中建完整空库，再让 SQLite 一次事务替换内容。
+        # 保留文件和 WAL 句柄，读线程只看到完整快照，Windows 也无需删除打开中的文件。
+        target = connect()
+        page_size = int(target.execute("PRAGMA page_size").fetchone()[0])
+        with contextlib.closing(sqlite3.connect(":memory:")) as fresh:
+            fresh.row_factory = sqlite3.Row
+            fresh.execute(f"PRAGMA page_size={page_size}")
+            fresh.execute("PRAGMA foreign_keys=ON")
+            _init_connection(fresh)
+            deadline = time.monotonic() + 60
+
+            def check_busy(status, remaining, total):
+                # Python 3.10 没有导出 SQLITE_BUSY (5) 和 SQLITE_LOCKED (6)。
+                if status in (5, 6) and time.monotonic() >= deadline:
+                    raise sqlite3.OperationalError("数据库正在使用，暂时无法重置")
+
+            fresh.backup(target, progress=check_busy, sleep=0.05)
+        _DB_GEN += 1
+        _LOCAL.gen = _DB_GEN
+        return target
+
 
 def adopt_db():
     """升级助手搬来旧版本的库文件后调用：不删任何文件，只让全部线程换上新句柄。
 
-    与 reset_db 的区别：reset 是"删掉重建空库"，adopt 是"库文件已被外部替换，
+    与 reset_db 的区别：reset 是"用空库原子替换内容"，adopt 是"库文件已被外部替换，
     重新打开 + 跑一遍幂等建表把老库结构补齐到当前版本"。切代数的顺序同 reset_db
     （先建好再切，避免其他线程撞上半初始化状态）。
     """
