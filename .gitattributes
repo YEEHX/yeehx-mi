@@ -1,2 +1,4 @@
 # Windows 批处理按字节保留 CRLF；CR 是行尾组成部分，不是尾随空格。
 *.bat -text whitespace=cr-at-eol
+# These manifest bytes are hashed by the release lock audit.
+app/requirements*.txt text eol=lf

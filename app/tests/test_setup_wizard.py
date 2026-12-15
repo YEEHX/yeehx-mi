@@ -10,6 +10,8 @@ client = TestClient(app)
 
 
 def _fresh_cfg(tmp_path=None):
+    from app import db
+    db.init_db()
     cfg = get_cfg()
     if cfg.app_settings_path.exists():
         # 清空 setup_done，模拟全新数据目录

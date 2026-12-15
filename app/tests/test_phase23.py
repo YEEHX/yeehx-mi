@@ -7,6 +7,7 @@ import os
 import time
 
 import cv2
+from app.media.frames import imwrite_u
 import numpy as np
 import pytest
 from app.ai.connections import snapshot_for
@@ -26,7 +27,7 @@ def _mk(d, name):
     d.mkdir(parents=True, exist_ok=True)
     img = np.full((240, 320, 3), 90, np.uint8)
     cv2.putText(img, name[:6], (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 3)
-    cv2.imwrite(str(d / f"{name}.jpg"), img)
+    assert imwrite_u(str(d / f"{name}.jpg"), img)
     return d / f"{name}.jpg"
 
 
@@ -66,18 +67,32 @@ def test_fts_failure_degrades_not_silently(client, tmp_path_factory):
 
 
 # ── 2-2 指纹失败留痕 + 体检页重试 ──────────────────────────────────────
-def test_fingerprint_error_recorded_and_retryable(client, tmp_path_factory):
+def test_fingerprint_error_recorded_and_retryable(client, tmp_path_factory, monkeypatch):
     from app import db
     root = tmp_path_factory.mktemp("坏文件盘") / "权限夹"
     bad = _mk(root, "读不了")
-    os.chmod(bad, 0o000)
+    # Windows chmod only toggles the read-only flag. Fail just the input read
+    # there, keeping the real fingerprinting, failure recording and retry paths.
+    from pathlib import Path
+    original_open = Path.open
+    if os.name == "nt":
+        def blocked_open(path, *args, **kwargs):
+            if path == bad:
+                raise PermissionError("unreadable test file")
+            return original_open(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "open", blocked_open)
+    else:
+        os.chmod(bad, 0o000)
     try:
         client.post("/api/scan/quick_import", json={"root_path": str(root), "mode": "full"})
         _wait(client)
         chk = client.get("/api/checkup").json()
         assert chk["fingerprints"]["errors"] >= 1, "算不出指纹必须留痕，不能静默"
     finally:
-        os.chmod(bad, 0o644)
+        if os.name == "nt":
+            monkeypatch.setattr(Path, "open", original_open)
+        else:
+            os.chmod(bad, 0o644)
     r = client.post("/api/checkup/retry_fingerprints").json()
     assert r["count"] >= 1
     _wait(client)
@@ -131,9 +146,13 @@ def test_fine_tag_retry_tiering(client, tmp_path_factory, monkeypatch):
 
 
 # ── 3-1/3-2/3-3 白名单 ─────────────────────────────────────────────────
+_SYSTEM = os.environ.get("SystemRoot", "/etc")
+_PROGRAMS = os.environ.get("ProgramFiles", "/usr/local")
+
+
 def test_fs_browse_whitelist(client):
-    assert client.get("/api/fs", params={"dir": "/etc"}).status_code == 403
-    assert client.get("/api/fs", params={"dir": "/usr/local"}).status_code == 403
+    assert client.get("/api/fs", params={"dir": _SYSTEM}).status_code == 403
+    assert client.get("/api/fs", params={"dir": _PROGRAMS}).status_code == 403
 
 
 def test_macos_volumes_is_same_library_root(client, monkeypatch):
@@ -141,6 +160,7 @@ def test_macos_volumes_is_same_library_root(client, monkeypatch):
     from app.core import osplat
 
     monkeypatch.setattr(osplat, "IS_MAC", True)
+    monkeypatch.setattr(osplat, "IS_WIN", False)
     home = client.get("/api/fs").json()
     volumes_root = client.get("/api/fs", params={"dir": "/Volumes"}).json()
 
@@ -174,17 +194,17 @@ def test_library_home_omits_hidden_root_cards(monkeypatch, tmp_path):
 
 def test_ref_file_whitelist(client):
     t = client.post("/api/tags", json={"name": "白名单测试词", "category": "内容"}).json()
-    r = client.post(f"/api/tag/{t['id']}/ref_file", json={"path": "/etc/passwd"})
+    r = client.post(f"/api/tag/{t['id']}/ref_file", json={"path": os.path.join(_SYSTEM, "passwd")})
     assert r.status_code == 400      # 先挡扩展名
-    r = client.post(f"/api/tag/{t['id']}/ref_file", json={"path": "/etc/evil.jpg"})
+    r = client.post(f"/api/tag/{t['id']}/ref_file", json={"path": os.path.join(_SYSTEM, "evil.jpg")})
     assert r.status_code == 403      # 再挡范围
     client.delete(f"/api/tag/{t['id']}")
 
 
 def test_export_target_whitelist(client):
-    r = client.post("/api/export", json={"type": "original", "targets": [], "target": "/usr/local/x"})
+    r = client.post("/api/export", json={"type": "original", "targets": [], "target": os.path.join(_PROGRAMS, "x")})
     assert r.status_code == 403
-    assert client.post("/api/ai_export", json={"target": "/usr/local/x"}).status_code == 404
+    assert client.post("/api/ai_export", json={"target": os.path.join(_PROGRAMS, "x")}).status_code == 404
 
 
 # ── 局域网访问判定（纯函数单测） ───────────────────────────────────────

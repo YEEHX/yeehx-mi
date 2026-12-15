@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import cv2
+from app.media.frames import imwrite_u
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -36,7 +37,7 @@ def media_dir(tmp_path_factory) -> Path:
            "-pix_fmt", "yuv420p", str(d / "clip.mp4")]
     subprocess.run(cmd, capture_output=True, timeout=120)
     assert (d / "clip.mp4").exists() and (d / "clip.mp4").stat().st_size > 0
-    cv2.imwrite(str(d / "photo.jpg"), np.full((240, 320, 3), 120, np.uint8))
+    assert imwrite_u(str(d / "photo.jpg"), np.full((240, 320, 3), 120, np.uint8))
     return d
 
 

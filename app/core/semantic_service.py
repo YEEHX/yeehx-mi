@@ -165,7 +165,7 @@ def _active_task(kind: str) -> dict | None:
     row = db.connect().execute(
         "SELECT task_id,status,title,done,total,failed,scope_json,params_json FROM tasks "
         "WHERE kind=? AND status IN ('pending','running','paused') "
-        "ORDER BY created_at DESC LIMIT 1",
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (kind,),
     ).fetchone()
     return dict(row) if row else None
@@ -820,13 +820,13 @@ def status() -> dict:
     stale_index_task = active_index_task if active_index_task and not index_task else None
     last_setup = db.connect().execute(
         "SELECT task_id,status,error,updated_at FROM tasks WHERE kind=? "
-        "ORDER BY created_at DESC LIMIT 1",
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (SETUP_TASK_KIND,),
     ).fetchone()
     last_setup = dict(last_setup) if last_setup else None
     last_index = db.connect().execute(
         "SELECT task_id,status,error,done,total,failed,updated_at,params_json "
-        "FROM tasks WHERE kind=? ORDER BY created_at DESC LIMIT 1",
+        "FROM tasks WHERE kind=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (TASK_KIND,),
     ).fetchone()
     last_index = dict(last_index) if last_index else None

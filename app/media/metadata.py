@@ -16,7 +16,7 @@ from concurrent.futures import Future
 from copy import deepcopy
 from pathlib import Path
 
-from app.core import files as fmod
+from app.core import files as fmod, osplat
 
 HAS_EXIFTOOL = shutil.which("exiftool") is not None
 
@@ -37,7 +37,7 @@ def source_revision(path: Path) -> tuple:
     """Physical identity, including replacements and edits with preserved mtime."""
     st = path.stat()
     return (str(path.absolute()), st.st_dev, st.st_ino, st.st_size,
-            st.st_mtime_ns, st.st_ctime_ns)
+            st.st_mtime_ns, osplat.source_change_ns(path, st))
 
 
 def clear_metadata_cache() -> None:

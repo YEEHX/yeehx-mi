@@ -131,7 +131,10 @@ def test_folder_fingerprint_tracks_each_file_nanosecond_mtime(tmp_path):
     os.utime(a, ns=(100_000_000_000, 100_000_000_000))
     os.utime(b, ns=(500_000_000_000, 500_000_000_000))
     before = folder_fingerprint([a, b])
-    os.utime(a, ns=(100_000_000_001, 100_000_000_001))
+    # NTFS timestamps have 100-ns resolution.
+    changed = 100_000_000_000 + (100 if os.name == 'nt' else 1)
+    os.utime(a, ns=(changed, changed))
+    assert a.stat().st_mtime_ns != 100_000_000_000
     assert folder_fingerprint([a, b]) != before
 
 

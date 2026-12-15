@@ -1,6 +1,7 @@
 """Saved-only model choices: no real model network or user configuration writes."""
 import copy
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -78,7 +79,9 @@ def test_saved_models_survive_restart_and_free_form_calls_are_rejected(catalog, 
     assert reopened.connections[0]['models_updated_at'] > 0
     fixed = connections.config_for('tagging', cfg=reopened)
     assert fixed.model == 'vision-a' and fixed.api_key == 'fixture-private-token'
-    assert cfg.model_settings_path.stat().st_mode & 0o077 == 0
+    assert cfg.model_settings_path.is_file() and not cfg.model_settings_path.is_symlink()
+    if os.name != 'nt':
+        assert cfg.model_settings_path.stat().st_mode & 0o077 == 0
 
 
 def test_failed_or_empty_refresh_keeps_saved_list_and_hides_key(catalog, monkeypatch):

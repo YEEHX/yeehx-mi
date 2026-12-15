@@ -65,7 +65,7 @@ def _write_private_json(path: Path, payload: dict) -> None:
     fd = None
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             fd = None
             json.dump(payload, f, ensure_ascii=False, indent=2)
             f.write("\n")

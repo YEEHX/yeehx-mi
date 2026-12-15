@@ -294,7 +294,7 @@ def compress(asset_id: str) -> dict:
                 with tempfile.TemporaryDirectory(prefix='.miying-thumb-', dir=src.parent) as directory:
                     staging = Path(directory) / 'verified.jpg'
                     staging.write_bytes(dest.read_bytes())
-                    with staging.open('rb') as f: os.fsync(f.fileno())
+                    with staging.open('r+b') as f: os.fsync(f.fileno())
                     cancellation.checkpoint()
                     os.replace(staging, src)
             assets.set_facts(asset_id, {'preview_encoding': {'max_px': MAX_PX, 'quality': JPEG_QUALITY}})

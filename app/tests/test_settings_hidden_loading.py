@@ -34,13 +34,14 @@ def test_hidden_records_use_one_database_query_without_disk_checks(monkeypatch):
          ('three', 'unknown', 'c', 'C', 1, 1), ('visible', 'offline', 'd', 'D', 0, 4);
     ''')
     read = hidden_function(connection)
-    monkeypatch.setattr(Path, 'exists', lambda *_: pytest.fail('must not test filesystem existence'))
     queries = []
     connection.set_trace_callback(queries.append)
     connection.execute('PRAGMA query_only=ON')
-    result = read()['folders']
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, 'exists', lambda *_: pytest.fail('must not test filesystem existence'))
+        result = read()['folders']
     assert [x['folder_id'] for x in result] == ['one', 'two', 'three']
-    assert result[0]['path'] == '/Volumes/Recorded/a'
+    assert result[0]['path'] == str(Path('/Volumes/Recorded') / 'a')
     assert result[2]['path'] is None
     assert all(x['online'] is None and x['path_state'] == 'recorded' for x in result)
     assert len([q for q in queries if q.startswith('SELECT')]) == 1

@@ -40,6 +40,12 @@ jobs:
       - name: Install macOS desktop dependencies
         if: runner.os == 'macOS'
         run: python -m pip install --require-hashes -r app/requirements-optional.lock.txt
+      - name: Use runner workspace for Windows test media (AppData is intentionally blocked)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - name: Tests
         run: python -m pytest -q
 

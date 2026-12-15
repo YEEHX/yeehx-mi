@@ -482,6 +482,57 @@ def detached_popen_kwargs() -> dict:
     return {"start_new_session": True}
 
 
+def process_alive(pid: int) -> bool:
+    """Probe without sending signals. Treat inaccessible processes as active."""
+    try:
+        pid = int(pid)
+        if pid <= 0:
+            return True
+        if IS_WIN:
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel.WaitForSingleObject.restype = wintypes.DWORD
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            if not handle:
+                return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER (no PID)
+            try:
+                return kernel.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0 = exited
+            finally:
+                kernel.CloseHandle(handle)
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except (OSError, ValueError, TypeError, OverflowError):
+        return True
+
+
+def source_change_ns(path: Path, st: os.stat_result) -> int:
+    """Windows st_ctime reports creation, so read the file change timestamp."""
+    if not IS_WIN:
+        return st.st_ctime_ns
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    info = (ctypes.c_longlong * 5)()  # FILE_BASIC_INFO, ChangeTime is fourth
+    query = ctypes.WinDLL("kernel32").GetFileInformationByHandleEx
+    query.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    query.restype = wintypes.BOOL
+    try:
+        with path.open('rb') as stream:
+            handle = msvcrt.get_osfhandle(stream.fileno())
+            if query(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):
+                return (info[3] - 116444736000000000) * 100
+    except OSError:
+        pass
+    return st.st_ctime_ns
+
+
 def pid_command(pid: int) -> str:
     """查进程命令行（验明正身用）；查不到返回空串。"""
     try:

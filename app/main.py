@@ -19,7 +19,7 @@ import socket
 import sqlite3
 import subprocess
 import threading
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from functools import wraps
 from collections import OrderedDict
 from pathlib import Path
@@ -550,7 +550,7 @@ def api_fs(dir: str = Query(""), limit: int = Query(240), offset: int = Query(0)
     is_library_root = (
         not dir
         or (resolved == Path("/") if resolved is not None else False)
-        or (osplat.IS_MAC and resolved == Path("/Volumes"))
+        or (osplat.IS_MAC and resolved == Path("/Volumes").resolve())
     )
     if is_library_root:
         return {"dir": "", "crumbs": [], "roots": _root_cards(), "subdirs": [], "assets": [],
@@ -2187,7 +2187,7 @@ def api_upgrade_candidates():
 @app.post("/api/upgrade/migrate")
 def api_upgrade_migrate(payload: dict = Body(...)):
     """把旧安装的 app/out 搬进当前数据目录。只收候选列表里的路径（防任意路径注入）。
-    同一块盘上是改目录名的速度；跨盘自动退化为拷贝。"""
+    资料库先校验再迁移，附属资源同盘改名，跨盘拷贝。"""
     src_root = Path(str(payload.get("path", ""))).resolve()
     if str(src_root) not in {c["path"] for c in _upgrade_candidates()}:
         raise HTTPException(400, "该路径不在可迁移列表里（或当前库已有数据）")
@@ -2195,17 +2195,15 @@ def api_upgrade_migrate(payload: dict = Body(...)):
     src_db = src_out / "miying.sqlite"
     # 旧实例若还在运行会锁着库——先独占试锁，锁不住就请用户先停旧版
     try:
-        probe = sqlite3.connect(str(src_db), timeout=1)
-        probe.execute("BEGIN IMMEDIATE")
-        probe.rollback()
-        probe.close()
+        with closing(sqlite3.connect(str(src_db), timeout=1)) as probe:
+            probe.execute("BEGIN IMMEDIATE")
+            probe.rollback()
     except sqlite3.OperationalError:
         raise HTTPException(409, "旧版本觅影可能还在运行：请先双击旧文件夹里的「停止觅影」，再回来点一次")
 
     cfg = get_cfg()
     dst_out = cfg.out_dir
     dst_out.mkdir(parents=True, exist_ok=True)
-    db.close_local()                     # 放掉自己空库的句柄（Windows 下不放拿不动文件）
 
     def _move(s: Path, d: Path):
         if d.exists():
@@ -2216,20 +2214,12 @@ def api_upgrade_migrate(payload: dict = Body(...)):
             shutil.copytree(s, d) if s.is_dir() else shutil.copy2(s, d)
 
     moved: list[str] = []
-    dst_db = Path(db._db_path())
-    # ⚠ 目标位置的空库必须连同 -wal/-shm 一起清干净再搬：启动时建的空库是 WAL
-    # 模式，只删主文件的话，搬来的旧库会被旁边残留的 WAL 副文件"认亲"，
-    # SQLite 按错误的 WAL 恢复 → database disk image is malformed（实测踩坑）。
-    for suffix in ("", "-wal", "-shm"):
-        p = Path(str(dst_db) + suffix)
-        if p.exists():
-            p.unlink()
-    # 库文件本体搬到"当前生效的库路径"（尊重 YEEHX_DB 覆盖，测试与生产同一条路）
-    _move(src_db, dst_db)
-    for suffix in ("-wal", "-shm"):      # 旧库自己的 WAL 残页一起带走，不丢最后一批写入
-        p = Path(str(src_db) + suffix)
-        if p.exists():
-            _move(p, Path(str(dst_db) + suffix))
+    # Do not unlink a database with open readers. Stage and verify all migrations
+    # first, then publish the complete snapshot using SQLite's backup transaction.
+    try:
+        db.import_library(src_db)
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        raise HTTPException(409, "资料库迁移未完成，请检查版本、磁盘空间和占用情况") from exc
     moved.append("miying.sqlite")
     # 缩略图、参考图、模型设置、用户 LUT——原样搬；应用设置只在自己没有时才带
     for name in ("thumbs", "refimg", "model_settings.json", "luts_user.json"):
@@ -2251,7 +2241,13 @@ def api_upgrade_migrate(payload: dict = Body(...)):
         except OSError:
             pass                         # 跨盘就算了，新版自己再下，不值得等拷贝
 
-    db.adopt_db()                        # 全线程换新句柄 + 幂等建表把老库补齐到当前版本
+    # Preserve an inactive recovery copy. If still in use, leave it untouched
+    # so the cleanup guard will refuse to trash the old directory.
+    if not any(Path(str(src_db) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+        try:
+            src_db.rename(src_out / f"miying.migrated-{secrets.token_hex(8)}.sqlite")
+        except OSError:
+            pass
     import app.config as _cfgmod         # 模型设置等是启动时读入内存的——置空让下次现取
     _cfgmod._CFG = None
     # 记住来源：前端问"旧文件夹要不要移到废纸篓"、cleanup 接口校验都靠它

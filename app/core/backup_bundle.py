@@ -11,6 +11,7 @@ import math
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 import stat
 import tempfile
 import threading
@@ -98,7 +99,7 @@ def _model_settings(cfg) -> dict:
 def _summary(database: Path, *, include_thumbnails: bool) -> dict:
     from app import db
     backup.verify_backup(database)
-    with sqlite3.connect(backup._readonly_uri(database), uri=True) as conn:
+    with closing(sqlite3.connect(backup._readonly_uri(database), uri=True)) as conn, conn:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         if version > db.SCHEMA_VERSION:
             raise ValueError("备份由更新版本创建，请先升级觅影")
@@ -429,7 +430,7 @@ def apply_pending_restore(cfg) -> dict | None:
             except (ValueError, OSError, sqlite3.Error, zipfile.BadZipFile, RuntimeError) as exc:
                 return _preflight_failed(pending_path, pending, exc)
             database = work / "metadata.sqlite"
-            with sqlite3.connect(database) as conn:
+            with closing(sqlite3.connect(database)) as conn, conn:
                 # Restored jobs refer to previous external/model operations and must
                 # never be silently replayed by the normal startup recovery path.
                 conn.execute("UPDATE tasks SET status='cancelled' WHERE status IN ('pending','running','paused','cancelling')")

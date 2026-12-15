@@ -1,5 +1,7 @@
 """Actual semantic entrypoints use saved routes and immutable task connections."""
 import json
+import os
+import hashlib
 import stat
 
 import numpy as np
@@ -65,7 +67,9 @@ def test_queued_embedding_keeps_url_key_model_timeout_after_edit_and_restart(cfg
     assert params['ai_snapshot']['purpose'] == 'embedding'
     assert 'legacy-private-key' not in task['params_json']
     snapshot = cfg.out_dir / 'model_snapshots' / (params['ai_snapshot']['id'] + '.json')
-    assert stat.S_IMODE(snapshot.stat().st_mode) == 0o600
+    assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == snapshot.stem
+    if os.name != "nt":
+        assert stat.S_IMODE(snapshot.stat().st_mode) == 0o600
     rows = saved_rows(cfg)
     row = next(c for c in rows if c['id'] == cfg.model_routes['embedding']['connection_id'])
     row.update(base_url='https://replacement.invalid/v1', provider='api', api_key='new-private-key',

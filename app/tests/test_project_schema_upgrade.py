@@ -1,5 +1,6 @@
 """Frozen pre-folder-project schemas, not a fresh DB made with current code."""
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,7 +27,7 @@ NEW_TABLES = {'project_sources','project_selection_order','project_asset_sources
 
 
 def old_library(path, version):
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.executescript(db.SCHEMA)
         conn.executescript(LEGACY_PROJECT_SCHEMA)
         conn.execute("INSERT INTO projects VALUES ('p','旧项目','保留项目备注',1,2)")
@@ -74,7 +75,7 @@ def test_existing_library_versioned_upgrade_keeps_records_and_populates_mixed_or
         assert response['items'][2]['exists'] is False
         snapshots=list((tmp_path/'out/backups/database').glob('pre_migrate_*.sqlite'))
         assert len(snapshots)==1
-        with sqlite3.connect(snapshots[0]) as backup:
+        with closing(sqlite3.connect(snapshots[0])) as backup, backup:
             assert backup.execute('PRAGMA user_version').fetchone()[0]==old_version
             assert all(rows(backup,t)==data for t,data in saved.items())
         # Reopening must neither duplicate order rows nor create another backup.
@@ -86,7 +87,7 @@ def test_existing_library_versioned_upgrade_keeps_records_and_populates_mixed_or
 
 def test_partially_prepared_v6_preserves_existing_mixed_order_and_source_overrides(tmp_path,monkeypatch):
     path=tmp_path/'partial-v6.sqlite';old_library(path,6)
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.executescript('''CREATE TABLE project_selection_order(project_id TEXT NOT NULL,selection_id TEXT NOT NULL,
           ord INTEGER NOT NULL,PRIMARY KEY(project_id,selection_id));
           CREATE TABLE project_asset_sources(project_id TEXT NOT NULL,asset_id TEXT NOT NULL,
@@ -123,7 +124,7 @@ def test_upgrade_keeps_all_existing_migration_backups(tmp_path, monkeypatch):
         assert len(list(backups.glob('pre_migrate_*.sqlite'))) == 4
         assert all(p.read_bytes() == data for p, data in saved.items())
         created = next(p for p in backups.glob('pre_migrate_*.sqlite') if p not in saved)
-        with sqlite3.connect(created) as conn:
+        with closing(sqlite3.connect(created)) as conn, conn:
             assert conn.execute('PRAGMA user_version').fetchone()[0] == 6
             assert conn.execute('SELECT COUNT(*) FROM projects').fetchone()[0] == 1
     finally:

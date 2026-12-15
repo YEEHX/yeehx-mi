@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import os
 import pytest
 from app.config import Config
 from app.ai import connections
@@ -39,7 +40,9 @@ def test_snapshot_does_not_follow_later_config_or_leak_key(tmp_path, monkeypatch
     assert fixed.model == 'original' and fixed.provider == 'local'
     assert 'api_key' not in snapshot and 'cloudsecret' not in json.dumps(snapshot)
     path = tmp_path/'model_snapshots'/f"{snapshot['id']}.json"
-    assert path.stat().st_mode & 0o077 == 0
+    assert path.is_file() and not path.is_symlink()
+    if os.name != 'nt':
+        assert path.stat().st_mode & 0o077 == 0
     path.unlink()
     with pytest.raises(ValueError, match='缺失'):
         connections.config_for('tagging',snapshot)

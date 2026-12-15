@@ -91,9 +91,8 @@ class DesktopLaunchLock:
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.handle = open(self.path, 'a+b')
-        self.handle.seek(0)
-        if self.handle.read(1) == b'':
-            self.handle.write(b'0'); self.handle.flush()
+        # Reading a byte locked by another instance fails on Windows.
+        # Both flock and msvcrt.locking can lock past the end of an empty file.
         deadline = time.monotonic() + self.timeout
         while True:
             try:
@@ -444,7 +443,8 @@ def send_to_existing_desktop(base_url: str, out_dir: Path, asset_ids=None, *, ta
         pid, port = int(record['pid']), int(record['port'])
         if pid <= 0 or not 1 <= port <= 65535 or not isinstance(record.get('token'), str):
             return False
-        os.kill(pid, 0)
+        if not osplat.process_alive(pid):
+            return False
         route = '/open-window' if record.get('protocol') == 2 else '/open-reference'
         if route == '/open-reference' and target != 'reference-spec':
             raise RuntimeError('已有较早版本的觅影窗口，请先正常关闭后再打开新入口')

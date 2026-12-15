@@ -21,7 +21,7 @@ def test_native_drop_preserves_same_names_percent_and_unicode(tmp_path):
         calls.append(js); done.set()
     window = SimpleNamespace(get_current_url=lambda: reference_url(host.base_url), evaluate_js=evaluate)
     host._tool_window = window
-    paths = ['/Volumes/A/同名%20.jpg', '/Volumes/B/同名%20.jpg']
+    paths = [str(tmp_path / part / '同名%20.jpg') for part in ('A', 'B')]
     assert host.native_drop(window, paths + [paths[0]])
     assert done.wait(2)
     payload = calls[0].split('{detail:', 1)[1].removesuffix('}))')
@@ -36,7 +36,7 @@ def test_native_drop_does_not_deliver_to_navigated_page(tmp_path):
         checked.set(); return 'https://external.invalid/'
     window = SimpleNamespace(get_current_url=current, evaluate_js=calls.append)
     host._tool_window = window
-    host.native_drop(window, ['/tmp/a.jpg'])
+    host.native_drop(window, [str(tmp_path / 'a.jpg')])
     assert checked.wait(2)
     assert calls == []
 
@@ -272,7 +272,7 @@ def test_native_drop_rejects_different_scheme_on_same_host(tmp_path):
         return 'https://127.0.0.1:8788/web/reference-spec.html'
     window = SimpleNamespace(get_current_url=current, evaluate_js=calls.append)
     host._tool_window = window
-    host.native_drop(window, ['/tmp/a.jpg'])
+    host.native_drop(window, [str(tmp_path / 'a.jpg')])
     assert checked.wait(2)
     assert calls == []
 

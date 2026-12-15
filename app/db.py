@@ -12,6 +12,7 @@ import os
 import re as _re
 import sqlite3
 import threading
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable, TypeVar
@@ -639,7 +640,6 @@ def close_local():
 
 
 def reset_db():
-    global _DB_GEN
     with _WRITE_LOCK:
         # 先在内存中建完整空库，再让 SQLite 一次事务替换内容。
         # 保留文件和 WAL 句柄，读线程只看到完整快照，Windows 也无需删除打开中的文件。
@@ -650,17 +650,43 @@ def reset_db():
             fresh.execute(f"PRAGMA page_size={page_size}")
             fresh.execute("PRAGMA foreign_keys=ON")
             _init_connection(fresh)
-            deadline = time.monotonic() + 60
+            return _replace_contents(fresh, target)
 
-            def check_busy(status, remaining, total):
-                # Python 3.10 没有导出 SQLITE_BUSY (5) 和 SQLITE_LOCKED (6)。
-                if status in (5, 6) and time.monotonic() >= deadline:
-                    raise sqlite3.OperationalError("数据库正在使用，暂时无法重置")
 
-            fresh.backup(target, progress=check_busy, sleep=0.05)
-        _DB_GEN += 1
-        _LOCAL.gen = _DB_GEN
-        return target
+def _replace_contents(fresh, target):
+    global _DB_GEN
+    deadline = time.monotonic() + 60
+
+    def check_busy(status, remaining, total):
+        # Python 3.10 does not expose SQLITE_BUSY (5) and SQLITE_LOCKED (6).
+        if status in (5, 6) and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError("数据库正在使用，请稍后重试")
+
+    fresh.backup(target, progress=check_busy, sleep=0.05)
+    _DB_GEN += 1
+    _LOCAL.gen = _DB_GEN
+    return target
+
+
+def import_library(source: Path):
+    """Stage the old WAL snapshot and migrate it before touching the empty target."""
+    from app.core.backup import online_backup
+    with _WRITE_LOCK:
+        target = connect()
+        if target.execute("SELECT 1 FROM assets LIMIT 1").fetchone():
+            raise ValueError("当前资料库已有素材，不能覆盖")
+        with tempfile.TemporaryDirectory(dir=_db_path().parent, prefix=".import-") as temp:
+            copy = Path(temp) / "library.sqlite"
+            online_backup(source, copy)
+            with contextlib.closing(sqlite3.connect(copy)) as staged:
+                staged.row_factory = sqlite3.Row
+                if staged.execute("PRAGMA user_version").fetchone()[0] > SCHEMA_VERSION:
+                    raise ValueError("旧资料库来自更新的觅影版本，请先升级")
+                staged.execute("PRAGMA foreign_keys=ON")
+                _init_connection(staged)
+                if staged.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise sqlite3.DatabaseError("迁移后的资料库未通过完整性校验")
+                return _replace_contents(staged, target)
 
 
 def adopt_db():

@@ -87,7 +87,8 @@ def test_migrate_moves_library_and_settings(fresh_env, client):
     cfg = cfgmod.get_cfg()
     assert (cfg.out_dir / "thumbs" / "t1.jpg").read_bytes() == b"fake-thumb"
     assert "api" in (cfg.out_dir / "model_settings.json").read_text(encoding="utf-8")
-    # 旧目录的库文件已被搬走（同卷 rename），不会出现"两边都有库"的分裂状态
+    # 旧库停用但保留恢复副本，不会出现两个同时生效的库。
+    assert len(list((old / "app" / "out").glob("miying.migrated-*.sqlite"))) == 1
     assert not (old / "app" / "out" / "miying.sqlite").exists()
     # 迁移后 = 老用户：向导判定不再是 first_run（has_data 自动豁免）
     assert client.get("/api/setup/status").json()["first_run"] is False

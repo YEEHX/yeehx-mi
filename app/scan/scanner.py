@@ -250,6 +250,10 @@ def register_media_asset(vid: str, fid: str, mount: Path, primary: Path, kind: s
         if moved:
             assets_mod.rehome(moved["asset_id"], volume_id=vid, folder_id=fid,
                               rel_path=rel, name=primary.name)
+    # NTFS file IDs may exceed the signed SQLite INTEGER range. Keep them
+    # as exact decimal strings in JSON and bind the same type for lookup.
+    source_ino = st.st_ino if st.st_ino < 2**63 else str(st.st_ino)
+    source_dev = st.st_dev if 0 <= st.st_dev < 2**63 else str(st.st_dev)
     if row is None and not cid and st.st_ino > 0:
         # Finder renames preserve filesystem identity. Match the original inode
         # without opening its contents; require size/time and a missing old path.
@@ -258,7 +262,7 @@ def register_media_asset(vid: str, fid: str, mount: Path, primary: Path, kind: s
             "AND json_extract(facts_json,'$.source_dev')=? "
             "AND json_extract(facts_json,'$.source_ino')=? "
             "AND json_extract(facts_json,'$.source_mtime_ns')=?",
-            (vid, size, mtime, st.st_dev, st.st_ino, st.st_mtime_ns),
+            (vid, size, mtime, source_dev, source_ino, st.st_mtime_ns),
         ).fetchall()
         verified = [candidate for candidate in candidate_rows
                     if candidate["rel_path"] != rel and _confirmed_missing(vid, mount, candidate["rel_path"])]
@@ -266,7 +270,7 @@ def register_media_asset(vid: str, fid: str, mount: Path, primary: Path, kind: s
             assets_mod.rehome(verified[0]["asset_id"], volume_id=vid, folder_id=fid,
                               rel_path=rel, name=primary.name)
     facts: dict = {"extra": extra or {}, "source_mtime_ns": st.st_mtime_ns,
-                   "source_dev": st.st_dev, "source_ino": st.st_ino}
+                   "source_dev": source_dev, "source_ino": source_ino}
     if full_hash:
         facts["content_sha256"] = full_hash
     capture_changed = False

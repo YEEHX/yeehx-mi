@@ -115,7 +115,8 @@ def test_detached_popen_kwargs_platform():
         assert kw.get("start_new_session") is True
 
 
-def test_mount_display_name_posix(tmp_path):
+def test_mount_display_name_posix(tmp_path, monkeypatch):
+    monkeypatch.setattr(osplat, 'IS_WIN', False)
     from app.core.volumes import _mount_display_name
     assert _mount_display_name(tmp_path) == tmp_path.name
 
