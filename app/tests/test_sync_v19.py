@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-pytestmark = pytest.mark.filterwarnings("ignore")
+pytestmark = [pytest.mark.filterwarnings("ignore"), pytest.mark.usefixtures("identifiable_test_volume")]
 
 
 @pytest.fixture(scope="session")
@@ -55,6 +55,14 @@ def _counting_run_ai(monkeypatch):
     return calls
 
 
+def _offline_thumbs(client, root):
+    """Optional offline images are explicit; normal indexing no longer makes them."""
+    data = client.get("/api/fs", params={"dir": str(root)}).json()
+    result = client.post(f"/api/folder/{data['folder']['folder_id']}/fill_thumbs").json()
+    assert result["ok"]
+    _wait(client)
+
+
 # ── 重扫同一范围：不重打已打标、不重生成已有缩略图 ─────────────────────
 def test_rescan_does_not_retag(client, tmp_path_factory, monkeypatch):
     from app import db
@@ -70,7 +78,7 @@ def test_rescan_does_not_retag(client, tmp_path_factory, monkeypatch):
     conn = db.connect()
     thumbs = {x[0]: x[1] for x in conn.execute(
         "SELECT name, thumb_path FROM assets WHERE rel_path LIKE '%增量夹%'").fetchall()}
-    assert all(thumbs.values()), "全量扫描后两条素材都应有缩略图"
+    assert not any(thumbs.values()), "打标不得生成持久浏览封面"
 
     # 同范围重扫：零打标调用、零生图任务（缩略图路径不变）
     client.post("/api/scan/quick_import", json={"root_path": str(root), "mode": "full"})
@@ -123,6 +131,40 @@ def test_sync_op_bidirectional(client, tmp_path_factory, monkeypatch):
     assert rows.get("新素材.jpg") == "tagged", "新增文件必须入库并打标"
     assert "老素材.jpg" not in rows, "已消失文件的库记录必须被同步清掉"
     assert calls["names"] == ["新素材.jpg"], "同步只打新增/未打标的，不重打已打标的"
+
+
+def test_sync_reassigns_cover_after_external_file_deletion(client, tmp_path_factory):
+    """同步删掉原封面记录后，应立即从同夹在线素材里补一个新封面。"""
+    from app import db
+    from app.core import folders, volumes
+
+    root = tmp_path_factory.mktemp("同步封面补位") / "同步夹"
+    _mk(root, "保留素材")
+    _mk(root, "将删素材")
+    client.post("/api/scan/quick_import", json={"root_path": str(root), "mode": "full"})
+    _wait(client)
+    _offline_thumbs(client, root)
+
+    info = volumes.peek(str(root))
+    folder = folders.get_by_path(info["volume_id"], info["rel_path"])
+    old_cover = folder["cover_thumb"]
+    victim = db.connect().execute(
+        "SELECT name FROM assets WHERE folder_id=? AND thumb_path=?",
+        (folder["folder_id"], old_cover),
+    ).fetchone()
+    assert victim
+    os.remove(root / victim["name"])
+
+    client.post("/api/apply", json={
+        "targets": [{"type": "path", "path": str(root)}], "op": "sync",
+    })
+    _wait(client)
+
+    remaining = db.connect().execute(
+        "SELECT thumb_path FROM assets WHERE folder_id=?", (folder["folder_id"],)
+    ).fetchone()[0]
+    repaired = folders.get(folder["folder_id"])["cover_thumb"]
+    assert repaired == remaining and repaired != old_cover
 
 
 # ── 同步的锁定素材保护：锁定的不打标 ───────────────────────────────────

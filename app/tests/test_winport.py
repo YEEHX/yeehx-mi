@@ -2,10 +2,10 @@
 
 真实平台行为（PowerShell 对话框、卷 GUID、资源管理器定位、bat 启动链）要 Windows
 真机验证（见 release/GitHub发布指南.md 第 6 节清单）；这里锁住可跨平台验证的部分：
-- /api/health 平台字段（UI 靠它决定「Finder / 资源管理器」文案）
+- /api/health 平台字段（保留作兼容和诊断；UI 使用统一的「在文件夹中显示」）
 - 导出文件名清洗（Windows 非法字符 / 保留名 / 结尾点空格）
 - 扫描系统目录跳过（$RECYCLE.BIN 等）
-- 对话框接口在不支持的系统上必须 409，不能 500（老代码 os.uname 在 Windows 直接炸）
+- 文件夹对话框要区分取消 409 与系统不支持 501，其他选择器不能 500
 - winlaunch.py 必须纯标准库（它在依赖安装前就要能跑）
 - 三个 .bat 必须存在且 CRLF + chcp 65001
 """
@@ -28,7 +28,7 @@ def test_health_platform_fields():
     r = client.get("/api/health").json()
     assert r["ok"] is True
     assert r["platform"] in ("mac", "windows", "linux")
-    assert r["file_manager"]          # UI 的「在 X 显示」按钮文案来源
+    assert r["file_manager"]          # 兼容旧客户端，并用于平台诊断
     if r["platform"] == "windows":
         assert r["file_manager"] == "资源管理器"
     if r["platform"] == "mac":
@@ -64,12 +64,24 @@ def test_fs_roots_pathsep(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform in ("darwin", "win32"),
-                    reason="mac/Windows 上会真弹系统对话框；只在 Linux 验 409 降级")
+                    reason="mac/Windows 上会真弹系统对话框；只在 Linux 验明确降级状态")
 def test_dialog_endpoints_degrade_not_crash():
-    # 老代码用 os.uname()（Windows 上没有这个函数 → 500）；现在必须是明确的 409
-    assert client.get("/api/dialog/folder").status_code == 409
+    # 文件夹接口用 501 告诉前端“可回退手动输入”；409 专门保留给用户取消。
+    assert client.get("/api/dialog/folder").status_code == 501
     assert client.get("/api/dialog/export_folder").status_code == 409
     assert client.get("/api/dialog/lut_file").status_code == 409
+
+
+def test_folder_dialog_cancel_and_unsupported_are_distinct(monkeypatch):
+    monkeypatch.setattr(osplat, "choose_folder", lambda *_: (_ for _ in ()).throw(
+        osplat.DialogCancelled("用户取消"),
+    ))
+    assert client.get("/api/dialog/folder").status_code == 409
+
+    monkeypatch.setattr(osplat, "choose_folder", lambda *_: (_ for _ in ()).throw(
+        osplat.DialogUnsupported("不可用"),
+    ))
+    assert client.get("/api/dialog/folder").status_code == 501
 
 
 def test_winlaunch_pure_stdlib():

@@ -1,0 +1,36 @@
+/* Shared connection controls, including settings and first-run guidance. */
+.miying-ai-settings{--ai-action-width:104px;min-width:0}
+:is(#aiConnectionsSettings,#wizardAIConnections).miying-ai-settings [data-connection]{display:block;padding:14px;margin:10px 0;border:1px solid var(--line);border-radius:8px;min-width:0}
+.miying-ai-settings .ai-connection-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 16px}
+.miying-ai-settings .ai-connection-heading b{font-size:13px;line-height:20px;min-width:0;overflow-wrap:anywhere}
+.miying-ai-settings .ai-connection-heading small{font-size:11px;line-height:20px;white-space:nowrap}
+.miying-ai-settings .ai-connection-address{font-size:12px;line-height:18px;overflow-wrap:anywhere;margin:4px 0 10px}
+.miying-ai-settings .ai-connection-actions,.miying-ai-settings .ai-settings-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.miying-ai-settings .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;width:var(--ai-action-width);min-width:var(--ai-action-width);height:32px;min-height:32px;padding:0 10px;flex:0 0 var(--ai-action-width);font:inherit;font-size:12px;line-height:1.2;white-space:nowrap}
+.miying-ai-settings .btn .ui-icon{width:14px;height:14px;flex:0 0 14px}
+.miying-ai-settings fieldset:disabled .btn{opacity:.55;cursor:wait}
+.miying-ai-settings [aria-busy=true] [data-action=models]{opacity:1;color:var(--accent)}
+.miying-ai-settings [aria-busy=true] [data-action=models] .ui-icon{animation:ai-model-fetch-spin 1.2s linear infinite}
+.miying-ai-settings .ai-connection-status{font-size:12px;line-height:1.6;margin-top:9px;overflow-wrap:anywhere;color:var(--text)}
+.miying-ai-settings [data-connection-state=error]{color:var(--danger)}
+.miying-ai-settings [data-connection-state=pending]{color:var(--accent)}
+.miying-ai-settings .ai-connection-diagnostic{font-size:11px;margin:6px 0 0;color:var(--muted)}
+.miying-ai-settings .ai-connection-diagnostic summary{cursor:pointer}
+.miying-ai-settings .ai-connection-diagnostic pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:5px}
+.miying-ai-settings .ai-catalog-stamp{display:block;margin-top:9px;font-size:11px;line-height:18px}
+.miying-ai-settings .ai-connection-editor{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.miying-ai-settings .ai-connection-editor label{display:flex;flex-direction:column;gap:5px;margin:0;font-size:12px;color:var(--muted);min-width:0}
+.miying-ai-settings .ai-connection-editor-save{grid-column:1/-1}
+:is(#aiConnectionsSettings,#wizardAIConnections).miying-ai-settings input,:is(#aiConnectionsSettings,#wizardAIConnections).miying-ai-settings select{width:100%;min-width:0;box-sizing:border-box;font:inherit;font-size:12px;color:var(--text);background:var(--panel-2);border:1px solid var(--line);border-radius:6px;min-height:32px;padding:6px 9px}
+.miying-ai-settings .ai-model-catalog{margin-top:12px;max-height:300px;overflow:auto}
+.miying-ai-settings .ai-model-entry{padding:8px 0;border-top:1px solid var(--line)}
+.miying-ai-settings .ai-model-editor-row{display:grid;grid-template-columns:minmax(0,1fr) var(--ai-action-width);gap:8px;align-items:center}
+.miying-ai-settings .ai-purpose-row{display:grid;grid-template-columns:104px minmax(180px,1fr) var(--ai-action-width);align-items:center;gap:6px 10px;padding:9px 0;border-bottom:1px solid var(--line)}
+.miying-ai-settings .ai-purpose-row:last-child{border-bottom:0}
+.miying-ai-settings .ai-purpose-row>label{font-size:12px;margin:0}
+:is(#aiConnectionsSettings,#wizardAIConnections).miying-ai-settings [data-purpose]>select{max-width:none}
+.miying-ai-settings .ai-purpose-row [data-test-result]{grid-column:2/-1;font-size:11px;line-height:18px}
+.miying-ai-settings [data-ai-state]{margin:8px 0 0;font-size:12px;line-height:1.6;color:var(--muted)}
+@keyframes ai-model-fetch-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.miying-ai-settings [aria-busy=true] [data-action=models] .ui-icon{animation:none}}
+@media(max-width:640px){.miying-ai-settings .ai-connection-editor{grid-template-columns:minmax(0,1fr)}.miying-ai-settings .ai-purpose-row{grid-template-columns:minmax(0,1fr) var(--ai-action-width)}.miying-ai-settings .ai-purpose-row>label{grid-column:1/-1}.miying-ai-settings .ai-purpose-row [data-test-result]{grid-column:1/-1}}

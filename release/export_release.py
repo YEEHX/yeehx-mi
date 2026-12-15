@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -28,6 +30,118 @@ from app import __version__ as VERSION  # noqa: E402
 
 DIST = ROOT / "release" / "dist"
 OUT_DIR = DIST / f"MiYing-v{VERSION}"
+
+# 发布源采用“Git 已跟踪 + 明确目录”双重 allowlist。这样临时截图、测试原片、未跟踪
+# 密钥即使忘记补进 EXCLUDES，也不会被 rglob 顺手打进发布包。
+PUBLIC_ROOT_FILES = {".gitattributes", ".gitignore", "LICENSE", "NOTICE", "README.md", "pyproject.toml"}
+PUBLIC_PREFIXES = ("app/", "docs/", ".github/workflows/")
+PUBLIC_RELEASE_FILES = {
+    "release/export_release.py",
+    "release/lock_requirements.py",
+    "release/version.json",
+    "release/导出发布包.command",
+}
+LOCK_SOURCES = {
+    "app/requirements.lock.txt": ("app/requirements-runtime.txt",),
+    "app/requirements-dev.lock.txt": (
+        "app/requirements-runtime.txt",
+        "app/requirements-dev.txt",
+    ),
+    "app/requirements-optional.lock.txt": ("app/requirements-optional.txt",),
+}
+REQUIRED_RUNTIME_FILES = {
+    # 独立工具与桌面桥必须成套发布；存在于开发机但未跟踪时也应阻断打包。
+    "app/desktop.py",
+    "app/desktop_bridge.py",
+    "app/build_reference_app.py",
+    "app/macos_reference_launcher.m",
+    "app/AI参考图规格化.command",
+    "app/core/osplat.py",
+    "app/core/safe_output.py",
+    "app/core/dji_cleanup.py",
+    "app/ai/reference_jobs.py",
+    "app/export/reference_spec.py",
+    "app/media/cancellation.py",
+    "app/media/reference_spec.py",
+    "app/media/reference_spec_estimate.py",
+    "app/maintenance/__init__.py",
+    "app/maintenance/dji_cleanup.py",
+    "app/routers/reference_spec.py",
+    "app/routers/dji_cleanup.py",
+    "app/routers/maintenance.py",
+    "app/web/reference-spec.html",
+    "app/web/reference-spec.js",
+    "app/web/reference-spec.css",
+    "app/web/reference-search.html",
+    "app/web/reference-search.js",
+    "app/web/reference-search.css",
+    "app/web/dji-cleanup.html",
+    "app/web/dji-cleanup.js",
+    "app/web/dji-cleanup.css",
+    "app/web/tool-shell.js",
+    "app/web/tool-shell.css",
+    "app/web/workspace-actions.js",
+    "app/web/workspace-ui.css",
+    "app/web/觅影-logo.png",
+    "app/ai/capabilities.py",
+    "app/ai/media_tools.py",
+    "app/core/annotations.py",
+    "app/core/backup_bundle.py",
+    "app/core/clips.py",
+    "app/core/path_scope.py",
+    "app/routers/clips.py",
+    "app/routers/media_tools.py",
+    "app/web/clip-tools.js",
+    "app/web/backup-tools.js",
+    "app/web/media-tools.js",
+    "app/web/workspace-state.js",
+    "app/web/workspace-navigation.js",
+    # 预览、原片扫视、保存连接和原生拖出不能只存在于开发工作区。
+    "app/ai/connections.py",
+    "app/core/tagging_state.py",
+    "app/core/hidden_records.py",
+    "app/routers/hidden.py",
+    "app/media/previews.py",
+    "app/media/folder_previews.py",
+    "app/media/saved_previews.py",
+    "app/media/storage.py",
+    "app/routers/ai_connections.py",
+    "app/routers/previews.py",
+    "app/routers/storage.py",
+    "app/web/ai-connections.js",
+    "app/web/native-drag.js",
+    "app/web/workspace-refinement.js",
+    "app/web/hidden-folders.js",
+    "app/web/ai-connections.css",
+    "app/web/preview-picker.js",
+    "app/web/video-cache.js",
+    "app/web/workspace-previews.js",
+    "pyproject.toml",
+    "app/__init__.py",
+    "app/main.py",
+    "app/ai/embeddings.py",
+    "app/ai/provenance.py",
+    "app/core/backup.py",
+    "app/core/projects.py",
+    "app/core/semantic.py",
+    "app/core/semantic_service.py",
+    "app/routers/__init__.py",
+    "app/routers/backup.py",
+    "app/routers/projects.py",
+    "app/routers/semantic.py",
+    "app/web/index.html",
+    "app/web/guide.html",
+    "app/web/projects.js",
+    "app/web/theme-bootstrap.js",
+}
+REQUIRED_SOURCE_FILES = REQUIRED_RUNTIME_FILES | {
+    "LICENSE", "NOTICE", "README.md",
+    "app/requirements-runtime.txt", "app/requirements.lock.txt",
+    "app/requirements-dev.txt", "app/requirements-dev.lock.txt",
+    "app/requirements-optional.txt", "app/requirements-optional.lock.txt",
+    "app/runtime-checksums.sha256",
+    "release/export_release.py", "release/lock_requirements.py", "release/version.json",
+}
 
 # ── 排除表（相对仓库根；目录以 / 结尾） ──
 EXCLUDES = [
@@ -87,16 +201,124 @@ def _excluded(rel: str) -> bool:
     return False
 
 
+def _git_tracked_files() -> list[str]:
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError("发布导出必须从 Git 工作树运行") from exc
+    return sorted(x.decode("utf-8") for x in result.stdout.split(b"\0") if x)
+
+
+def _allowlisted(rel: str) -> bool:
+    return (
+        rel in PUBLIC_ROOT_FILES
+        or rel in PUBLIC_RELEASE_FILES
+        or any(rel.startswith(prefix) for prefix in PUBLIC_PREFIXES)
+    )
+
+
+def _dirty_entries() -> list[str]:
+    result = subprocess.run(
+        ["git", "status", "--porcelain=v1", "--untracked-files=all"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def source_audit(*, allow_dirty: bool = False) -> list[str]:
+    """发布前检查源工作树、版本和 allowlist；不创建任何产物。"""
+    problems: list[str] = []
+    try:
+        tracked = _git_tracked_files()
+    except RuntimeError as exc:
+        return [str(exc)]
+    tracked_set = set(tracked)
+    dirty = _dirty_entries()
+
+    if not allow_dirty:
+        if dirty:
+            preview = "；".join(dirty[:8])
+            suffix = f"（另有 {len(dirty) - 8} 项）" if len(dirty) > 8 else ""
+            problems.append(f"Git 工作树不干净，拒绝打包：{preview}{suffix}")
+
+    for rel in tracked:
+        path = ROOT / rel
+        if path.is_symlink():
+            problems.append(f"发布源不允许符号链接：{rel}")
+        if not _allowlisted(rel) and not _excluded(rel):
+            problems.append(f"未归类的已跟踪文件（请明确加入 allowlist 或排除表）：{rel}")
+
+    # --allow-dirty 只放宽“本地调试中有改动”，绝不能放宽“发布文件没有纳入 Git”。
+    # 否则文件明明存在于开发机，git ls-files 导出时却会静默漏包。
+    untracked_publishable = sorted(
+        line[3:]
+        for line in dirty
+        if line.startswith("?? ")
+        and _allowlisted(line[3:])
+        and not _excluded(line[3:])
+    )
+    if untracked_publishable:
+        preview = "、".join(untracked_publishable[:12])
+        suffix = (
+            f"（另有 {len(untracked_publishable) - 12} 项）"
+            if len(untracked_publishable) > 12 else ""
+        )
+        problems.append(f"发布文件尚未纳入 Git，正式包会漏文件：{preview}{suffix}")
+
+    for rel in sorted(REQUIRED_SOURCE_FILES):
+        if not (ROOT / rel).is_file():
+            problems.append(f"发布源缺必要文件：{rel}")
+        elif rel not in tracked_set:
+            problems.append(f"必要发布文件未被 Git 追踪：{rel}")
+
+    for lock_rel, source_rels in LOCK_SOURCES.items():
+        try:
+            digest = hashlib.sha256()
+            for source_rel in source_rels:
+                digest.update((ROOT / source_rel).read_bytes())
+                digest.update(b"\0")
+            header = (ROOT / lock_rel).read_text(encoding="utf-8")[:1000]
+            marker = re.search(r"^# source-sha256:\s*([0-9a-f]{64})$", header, re.MULTILINE)
+            if not marker or marker.group(1) != digest.hexdigest():
+                problems.append(f"依赖锁已过期，请按文件头命令重新生成：{lock_rel}")
+        except OSError as exc:
+            problems.append(f"依赖锁无法读取：{lock_rel}（{exc}）")
+
+    try:
+        release_info = json.loads((ROOT / "release" / "version.json").read_text(encoding="utf-8"))
+        manifest_version = str(release_info.get("version", ""))
+        if manifest_version != VERSION:
+            problems.append(
+                f"版本不一致：app/__init__.py={VERSION}，release/version.json={manifest_version or '空'}"
+            )
+    except (OSError, json.JSONDecodeError) as exc:
+        problems.append(f"release/version.json 无法读取：{exc}")
+
+    try:
+        changelog = (ROOT / "app" / "CHANGELOG.md").read_text(encoding="utf-8")
+        if not re.search(rf"^##\s+v{re.escape(VERSION)}(?:\s|·)", changelog, re.MULTILINE):
+            problems.append(f"app/CHANGELOG.md 缺少 v{VERSION} 顶级条目")
+    except OSError as exc:
+        problems.append(f"app/CHANGELOG.md 无法读取：{exc}")
+    return problems
+
+
 def export() -> list[str]:
     if OUT_DIR.exists():
         shutil.rmtree(OUT_DIR)
     OUT_DIR.mkdir(parents=True)
     copied = []
-    for p in sorted(ROOT.rglob("*")):
-        if not p.is_file():
+    for rel in _git_tracked_files():
+        if _excluded(rel) or not _allowlisted(rel):
             continue
-        rel = p.relative_to(ROOT).as_posix()
-        if _excluded(rel):
+        p = ROOT / rel
+        if not p.is_file() or p.is_symlink():
             continue
         dst = OUT_DIR / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -119,6 +341,9 @@ def audit() -> list[str]:
         problems.append("app/out/ 混进了发布包！")
     if not (OUT_DIR / "LICENSE").exists() or not (OUT_DIR / "NOTICE").exists():
         problems.append("缺 LICENSE / NOTICE")
+    for rel in sorted(REQUIRED_RUNTIME_FILES):
+        if not (OUT_DIR / rel).is_file():
+            problems.append(f"发布包缺核心运行文件：{rel}")
     # 双平台启动器必须齐全（少一个就是断胳膊的发布包）
     for launcher in ("app/启动觅影.command", "app/停止觅影.command", "app/mcp_run.sh",
                      "app/启动觅影.bat", "app/停止觅影.bat", "app/mcp_run.bat", "app/winlaunch.py"):
@@ -139,7 +364,7 @@ def audit() -> list[str]:
         for pat, label in SECRET_PATTERNS:
             m = pat.search(txt)
             if m:
-                problems.append(f"{p.relative_to(OUT_DIR)} 疑似{label}: {m.group(0)[:24]}…")
+                problems.append(f"{p.relative_to(OUT_DIR)} 疑似{label}（内容已隐藏）")
     # README 本地引用完整性（防裂图/死链：公开仓首页是门面）
     readme = OUT_DIR / "README.md"
     if readme.exists():
@@ -192,7 +417,26 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--init-repo", action="store_true", help="导出后在产物目录 git init + 首次提交")
     ap.add_argument("--no-zip", action="store_true")
+    ap.add_argument("--check", action="store_true", help="只做源工作树/版本/allowlist 审计，不导出")
+    ap.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="仅可与 --check 同用，供本地调试审计；任何打包仍强制干净工作树",
+    )
     args = ap.parse_args()
+    if args.allow_dirty and not args.check:
+        ap.error("--allow-dirty 只能与 --check 同用；脏工作树禁止生成发布包")
+
+    source_problems = source_audit(allow_dirty=args.allow_dirty)
+    if source_problems:
+        print("✗ 发布源审计不通过：")
+        for x in source_problems:
+            print("   -", x)
+        sys.exit(1)
+    tree_state = "脏树已显式允许（仅调试）" if args.allow_dirty else "工作树干净"
+    print(f"✓ 发布源审计通过（版本一致 / {tree_state} / 仅 Git 跟踪 allowlist）")
+    if args.check:
+        return
 
     print(f"=== 觅影发布导出 v{VERSION} ===")
     copied = export()

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from app import db
-from app.core import folders, assets as assets_mod, tags as tags_mod
+from app.core import folders, assets as assets_mod, tags as tags_mod, semantic as semantic_mod
 
 
 def effective(asset: dict) -> dict:
@@ -115,8 +115,11 @@ def _recompute_batch(assets: list[dict]):
         return
     tmap = tags_mod.label_map()
     eff_all = effective_many(assets)
+    from app.core.annotations import texts_for_assets
+    extracted = texts_for_assets(assets)
 
     payload: list[tuple[str, list, str]] = []
+    semantic_items: list[dict] = []
     for a in assets:
         eff = eff_all[a["asset_id"]]
         tag_ids, fol = eff["tags"], eff["folder"]
@@ -134,9 +137,22 @@ def _recompute_batch(assets: list[dict]):
                 names.append(t["name"])
                 aliases += t.get("aliases") or []
         parts_txt = [a.get("desc_ai") or "", a.get("note") or "", a.get("name") or ""] + names + aliases
+        parts_txt.append(extracted.get(a["asset_id"], ""))
         if fol:
             parts_txt += [fol.get("note") or "", fol.get("desc_ai") or "", fol.get("name") or ""]
         payload.append((a["asset_id"], rows, " ".join(p for p in parts_txt if p)))
+        semantic_items.append({
+            "asset_id": a["asset_id"],
+            "text": semantic_mod.metadata_text({
+                "name": a.get("name"),
+                "folder": (fol or {}).get("name"),
+                "rel_path": a.get("rel_path"),
+                "tags": names,
+                "desc_ai": a.get("desc_ai"),
+                "note": a.get("note"),
+                "extracted_text": extracted.get(a["asset_id"], ""),
+            }),
+        })
 
     def _w(c):
         for aid, rows, text in payload:
@@ -144,6 +160,9 @@ def _recompute_batch(assets: list[dict]):
             if rows:
                 c.executemany("INSERT OR IGNORE INTO asset_effective(asset_id,field,value) VALUES (?,?,?)", rows)
             db.fts_set(c, aid, text)
+        semantic_mod.mark_dirty_if_text_changed(
+            semantic_items, reason="effective_metadata_changed", conn=c,
+        )
     db.write(_w)
 
 

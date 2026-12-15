@@ -128,8 +128,16 @@ def _pip(args: list[str], log_err: Path | None = None) -> bool:
 
 
 def ensure_deps() -> bool:
-    req = APP_DIR / "requirements.txt"
-    req_hash = hashlib.sha256(req.read_bytes()).hexdigest()
+    req = APP_DIR / "requirements.lock.txt"
+    optional = APP_DIR / "requirements-optional.lock.txt"
+    if not req.is_file():
+        _say("✗ 缺少固定依赖清单 requirements.lock.txt，拒绝安装未锁定依赖。")
+        return False
+    digest = hashlib.sha256(req.read_bytes())
+    if optional.is_file():
+        digest.update(b"\0")
+        digest.update(optional.read_bytes())
+    req_hash = digest.hexdigest()
     hash_file = VENV / ".req_hash"
     if hash_file.exists() and hash_file.read_text(encoding="utf-8").strip() == req_hash:
         _say("依赖未变化，跳过安装。")
@@ -137,19 +145,20 @@ def ensure_deps() -> bool:
     _say("检查/安装依赖（共约 80MB，首次约 1-5 分钟；有进度就没卡住。之后启动秒开）…")
     errlog = APP_DIR / "pip_err.log"
     errlog.unlink(missing_ok=True)
-    _pip(["install", "-i", MIRROR, "--upgrade", "pip"])
     # 清华镜像优先（用户几乎全在国内；官方源直连常年只有几十 kB/s，
-    # "慢"不会触发失败回退，用户会误以为卡死）；镜像挂了才回官方源
-    if not _pip(["install", "-i", MIRROR, "-r", str(req)], errlog):
+    # "慢"不会触发失败回退，用户会误以为卡死）；镜像挂了才回官方源。
+    # 不在启动时升级 pip；所有安装内容均由带哈希的锁文件决定。
+    if not _pip(["install", "--require-hashes", "-i", MIRROR, "-r", str(req)], errlog):
         _say("国内镜像安装失败，自动换官方源重试…")
-        if not _pip(["install", "-r", str(req)], errlog):
+        if not _pip(["install", "--require-hashes", "-r", str(req)], errlog):
             _say("")
             _say("✗ 依赖安装失败（两个源都试过了）。常见原因：网络不通 / 代理拦截。")
             _say("  报错细节在 app\\pip_err.log，把它发给玩椰即可。")
             return False
-    # 可选组件：装不上不影响启动（HEIC=iPhone照片；pywebview=独立窗口，缺了走浏览器）
-    for opt in (["pillow-heif"], ["pywebview>=5.0"]):
-        _pip(["install", "-i", MIRROR, *opt]) or _pip(["install", *opt])
+    # 可选组件同样走完整哈希锁；装不上不影响启动（缺 pywebview 就走浏览器）。
+    if optional.is_file():
+        args = ["install", "--require-hashes", "-r", str(optional)]
+        _pip(["install", "--require-hashes", "-i", MIRROR, "-r", str(optional)]) or _pip(args)
     hash_file.write_text(req_hash, encoding="utf-8")
     _say("依赖就绪。")
     return True

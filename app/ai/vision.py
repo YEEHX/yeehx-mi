@@ -22,10 +22,34 @@ from pathlib import Path
 import requests
 
 from app.ai import prompt as P
+from app.ai import provenance
 
 # requests 在 TLS 证书包缺失、DNS/套接字底层故障时抛 OSError（不是 RequestException）；
 # 响应体解析偶发 ValueError。三类一起兜住，调用方只看 ok/error。
 _REQ_ERRORS = (requests.RequestException, OSError, ValueError)
+
+
+def _safe_diagnostic(value, cfg, limit: int | None = None) -> str:
+    """Redact before truncation so a boundary cannot expose part of a key."""
+    text = str(value or "")
+    key = str(getattr(cfg, "api_key", "") or "")
+    if key:
+        text = text.replace(key, "[已隐藏]")
+    text = re.sub(r"(?i)(bearer\s+)[^\s\"'<>;,}]+", r"\1[已隐藏]", text)
+    return text[:limit] if limit is not None else text
+
+
+def _should_retry_without_response_format(response) -> bool:
+    """只在服务明确拒绝 JSON 格式参数时降级重试。
+
+    认证、额度、限流或模型不存在时重复请求没有意义，只会让前台 AI 搜索多等一轮。
+    """
+    if response.status_code not in {400, 422}:
+        return False
+    text = (response.text or "").lower()
+    return any(token in text for token in (
+        "response_format", "json_object", "json schema", "json_schema",
+    ))
 
 
 def _b64_data_uri(img: Path) -> str:
@@ -40,12 +64,34 @@ def _is_mock(mock: bool) -> bool:
 
 def tag_images(images: list[Path], location_hint: str | None, cam_hint: str | None,
                cfg, model: str | None = None, mock: bool = False,
-               context: dict | None = None, tag_library: dict | None = None) -> dict:
-    """对素材缩略图打标,返回 {ok, json, raw, model, error}。"""
+               context: dict | None = None, tag_library: dict | None = None,
+               frame_ts: list[float] | None = None,
+               prompt_version: str | None = None) -> dict:
+    """对素材帧打标；旧返回字段保持不变，并附带 provenance/privacy。"""
     model = model or cfg.model
+    provider = str(getattr(cfg, "provider", "api") or "api")
+    version = prompt_version or provenance.prompt_fingerprint(P.SYSTEM_PROMPT)
+    sent_fields = ["representative_frames", "path_filename_context", "camera_metadata", "tag_library"]
+    capture_context = context.get("capture_metadata") if isinstance(context, dict) else None
+    if isinstance(capture_context, dict) and capture_context.get("sidecar"):
+        sent_fields.append("capture_sidecar_metadata")
+        if capture_context.get("gps"):
+            sent_fields.append("approximate_gps")
+    privacy = provenance.privacy_disclosure(
+        provider=provider, base_url=str(getattr(cfg, "base_url", "") or ""), sends=sent_fields
+    )
     if _is_mock(mock):
-        return {"ok": True, "model": f"mock:{model}", "raw": "",
-                "json": _mock_json(images, location_hint, tag_library)}
+        parsed = _mock_json(images, location_hint, tag_library)
+        actual_model = f"mock:{model}"
+        trace = provenance.build_provenance(
+            prompt_version=version, provider="mock", model=actual_model,
+            frame_ts=frame_ts, confidence=provenance.infer_confidence(parsed),
+        ).to_dict()
+        return {"ok": True, "model": actual_model, "provider": "mock", "raw": "", "error": None,
+                "json": parsed, "usage": {}, "frame_ts": trace["frame_ts"],
+                "provenance": trace,
+                "privacy": {"mode": "mock", "provider": "mock", "endpoint": "none",
+                            "leaves_device": False, "sends": []}}
 
     user_text = P.build_user_text(location_hint, cam_hint, context=context, tag_library=tag_library)
     content = [{"type": "text", "text": user_text}]
@@ -54,7 +100,9 @@ def tag_images(images: list[Path], location_hint: str | None, cam_hint: str | No
             content.append({"type": "image_url",
                             "image_url": {"url": _b64_data_uri(img)}})
     except OSError as e:
-        return {"ok": False, "model": model, "error": f"读不到缩略图: {e}", "json": None, "raw": ""}
+        return {"ok": False, "model": model, "provider": provider,
+                "error": _safe_diagnostic(f"读不到缩略图: {e}", cfg), "json": None, "raw": "",
+                "frame_ts": list(frame_ts or []), "privacy": privacy}
     payload = {
         "model": model,
         "messages": [
@@ -71,8 +119,10 @@ def tag_images(images: list[Path], location_hint: str | None, cam_hint: str | No
                           headers={"Authorization": f"Bearer {cfg.api_key}"},
                           timeout=cfg.timeout)
     except _REQ_ERRORS as e:
-        return {"ok": False, "model": model, "error": f"连不上模型({url}): {e}", "json": None, "raw": ""}
-    if r.status_code != 200:
+        return {"ok": False, "model": model, "provider": provider,
+                "error": _safe_diagnostic(f"连不上模型({url}): {e}", cfg), "json": None, "raw": "",
+                "frame_ts": list(frame_ts or []), "privacy": privacy}
+    if _should_retry_without_response_format(r):
         # 有些 ollama 版本不认 response_format,去掉重试一次
         payload.pop("response_format", None)
         try:
@@ -80,20 +130,44 @@ def tag_images(images: list[Path], location_hint: str | None, cam_hint: str | No
                               headers={"Authorization": f"Bearer {cfg.api_key}"},
                               timeout=cfg.timeout)
         except _REQ_ERRORS as e:
-            return {"ok": False, "model": model, "error": str(e), "json": None, "raw": ""}
+            return {"ok": False, "model": model, "provider": provider,
+                    "error": _safe_diagnostic(e, cfg), "json": None, "raw": "",
+                    "frame_ts": list(frame_ts or []), "privacy": privacy}
     if r.status_code != 200:
-        return {"ok": False, "model": model, "error": f"HTTP {r.status_code}: {r.text[:300]}",
-                "json": None, "raw": r.text[:1000]}
+        return {"ok": False, "model": model, "provider": provider,
+                "error": f"HTTP {r.status_code}: {_safe_diagnostic(r.text, cfg, 300)}",
+                "json": None, "raw": _safe_diagnostic(r.text, cfg, 1000),
+                "frame_ts": list(frame_ts or []), "privacy": privacy}
 
     try:
-        msg = r.json()["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, json.JSONDecodeError, ValueError) as e:
-        return {"ok": False, "model": model, "error": f"返回结构异常: {e}", "json": None, "raw": r.text[:1000]}
+        body = r.json()
+        if not isinstance(body, dict):
+            raise TypeError("响应根节点不是对象")
+        msg = body["choices"][0]["message"]["content"]
+        if not isinstance(msg, str):
+            raise TypeError("message.content 不是字符串")
+    except (KeyError, IndexError, json.JSONDecodeError, ValueError, TypeError) as e:
+        return {"ok": False, "model": model, "provider": provider,
+                "error": _safe_diagnostic(f"返回结构异常: {e}", cfg), "json": None, "raw": _safe_diagnostic(r.text, cfg, 1000),
+                "frame_ts": list(frame_ts or []), "privacy": privacy}
 
     parsed = P.safe_parse(msg)
     if parsed is None:
-        return {"ok": False, "model": model, "error": "模型没给出合法 JSON", "json": None, "raw": msg[:1000]}
-    return {"ok": True, "model": model, "error": None, "json": P.normalize(parsed), "raw": msg[:1500]}
+        return {"ok": False, "model": model, "provider": provider,
+                "error": "模型没给出合法 JSON", "json": None, "raw": _safe_diagnostic(msg, cfg, 1000),
+                "frame_ts": list(frame_ts or []), "privacy": privacy}
+    normalized = P.normalize(parsed)
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+    actual_model = str(body.get("model") or model)
+    cost = body.get("cost", usage.get("cost"))
+    trace = provenance.build_provenance(
+        prompt_version=version, provider=provider, model=actual_model,
+        frame_ts=frame_ts, confidence=provenance.infer_confidence(normalized),
+        token=usage, cost=cost,
+    ).to_dict()
+    return {"ok": True, "model": actual_model, "provider": provider, "error": None,
+            "json": normalized, "raw": _safe_diagnostic(msg, cfg, 1500), "usage": usage,
+            "frame_ts": trace["frame_ts"], "provenance": trace, "privacy": privacy}
 
 
 # classify_places（纯文字判地名）已删除：全仓零调用的死代码。地点治理走
@@ -138,101 +212,94 @@ def suggest_tag_merges(tags: list[dict], cfg, model: str | None = None, mock: bo
     url = f"{cfg.base_url}/chat/completions"
     try:
         r = requests.post(url, json=payload, headers={"Authorization": f"Bearer {cfg.api_key}"}, timeout=cfg.timeout)
-        if r.status_code != 200:
+        if _should_retry_without_response_format(r):
             payload.pop("response_format", None)
             r = requests.post(url, json=payload, headers={"Authorization": f"Bearer {cfg.api_key}"}, timeout=cfg.timeout)
     except _REQ_ERRORS as e:
-        return {"ok": False, "model": model, "error": f"连不上模型({url}): {e}", "json": None, "raw": ""}
+        return {"ok": False, "model": model, "error": _safe_diagnostic(f"连不上模型({url}): {e}", cfg), "json": None, "raw": ""}
     if r.status_code != 200:
-        return {"ok": False, "model": model, "error": f"HTTP {r.status_code}: {r.text[:300]}", "json": None, "raw": r.text[:1000]}
+        return {"ok": False, "model": model, "error": f"HTTP {r.status_code}: {_safe_diagnostic(r.text, cfg, 300)}", "json": None, "raw": _safe_diagnostic(r.text, cfg, 1000)}
     try:
         msg = r.json()["choices"][0]["message"]["content"]
     except (KeyError, IndexError, json.JSONDecodeError, ValueError) as e:
-        return {"ok": False, "model": model, "error": f"返回结构异常: {e}", "json": None, "raw": r.text[:1000]}
+        return {"ok": False, "model": model, "error": _safe_diagnostic(f"返回结构异常: {e}", cfg), "json": None, "raw": _safe_diagnostic(r.text, cfg, 1000)}
     obj = P.safe_parse(msg)
     if not isinstance(obj, dict):
-        return {"ok": False, "model": model, "error": "模型没给出合法 JSON", "json": None, "raw": msg[:1000]}
+        return {"ok": False, "model": model, "error": "模型没给出合法 JSON", "json": None, "raw": _safe_diagnostic(msg, cfg, 1000)}
     return {"ok": True, "model": model, "error": None,
-            "json": _normalize_merge_response(obj, max_suggestions), "raw": msg[:1500]}
+            "json": _normalize_merge_response(obj, max_suggestions), "raw": _safe_diagnostic(msg, cfg, 1500)}
 
 
 def parse_command(query: str, tag_library: dict, cfg, model: str | None = None,
-                  selected: list[str] | None = None) -> dict:
-    """自然语言指令 → {action, tags, keywords, scope, export{type,target}, note}。
-    action 白名单只有 search / export（导出=复制）；解析层不具备、也永远不给
-    删除/移动/改写原素材的动作。mock 模式按规则解析，确定性。"""
+                  selected: list[str] | None = None,
+                  timeout: float | None = None) -> dict:
+    """自然语言查询 → {tags, keywords, note}。
+
+    这里只把一句话转换为可见、可删除的标签与关键词。搜索范围由前端的明确
+    范围选择器传给搜索接口；导出只允许从项目篮或工具栏等显式入口发起。
+    ``selected`` 仅为旧调用兼容保留，不再继承上一轮条件。
+    """
     model = model or cfg.model
     query = (query or "").strip()
     if _is_mock(False):
         flat = [n for names in (tag_library or {}).values() for n in (names or [])]
-        m_scope = re.search(r"在\s*([^\s，。,]+?)\s*(?:里|内|中)", query)
-        m_target = re.search(r"导出到\s*([^\s，。,]+)", query)
-        # 标签匹配前剥掉 目标路径 和 范围名，避免路径/文件夹名里的字撞标签
-        q_for_tags = re.sub(r"导出到\s*[^\s，。,]+", "", query)
-        if m_scope:
-            q_for_tags = q_for_tags.replace(m_scope.group(0), "")
-        hits = [n for n in flat if n and n in q_for_tags]
-        action = "export" if ("导出" in query or "复制到" in query) else "search"
+        hits = [n for n in flat if n and n in query]
         return {"ok": True, "model": f"mock:{model}", "error": None,
-                "json": {"action": action,
-                         "tags": list(dict.fromkeys((selected or []) + hits)),
+                "json": {"tags": list(dict.fromkeys(hits)),
                          "keywords": "" if hits else query,
-                         "scope": m_scope.group(1) if m_scope else "",
-                         "export": {"type": "original", "target": m_target.group(1) if m_target else ""},
                          "note": "mock 解析"}}
 
-    sys = ("你是影视素材库的检索/导出指令解析器。把用户的自然语言拆成 JSON："
-           "action——只有两种：\"search\"（找素材）或 \"export\"（用户明确说要 导出/复制/拷贝到某处 才用）；"
-           "tags——只能从给定标签库里选（含义贴近才选，宁缺毋滥）；"
-           "keywords——标签库覆盖不了、但适合全文搜索的词（空格分隔，没有给空字符串）；"
-           "scope——用户限定的范围文件夹/盘的名字或路径片段（如\"02_视频\"\"AI资产\"），没限定给空字符串；"
-           "export——{type,target}：type 默认 original（复制原素材），用户提到 图片/帧/截图 用 image，提到 清单 用 manifest；"
-           "target 是目标文件夹路径：\"桌面\"理解为 ~/Desktop，\"下载\"为 ~/Downloads，子文件夹拼在后面；说不清就给空字符串；"
-           "note——一句话复述你的理解。只输出一个 JSON 对象。")
+    sys = (
+        "你是影视素材库的搜索条件解析器。把用户本次输入独立转换成 JSON："
+        "tags——只能从给定标签库里选。只选用户明确说出、同义表达或高度确定的标签，宁缺毋滥；"
+        "孤独感、压迫感、震撼感、治愈感等主观意图如果没有直接对应的单一标签，保留在 keywords，"
+        "不要自行扩展成城市天际线、摩天楼、车流等多个硬条件；"
+        "keywords——标签库覆盖不了、但适合搜索描述与备注的原词（空格分隔，没有给空字符串）；"
+        "note——一句话说明转换成了哪些可见条件。"
+        "不要解析范围、导出、复制、数量或任何操作指令，只输出一个 JSON 对象。"
+    )
     parts = []
-    if selected:
-        parts.append("用户已选条件（必须保留在 tags 里，在此基础上叠加）：" + json.dumps(selected, ensure_ascii=False))
     parts.append("标签库（按类目）：" + json.dumps(tag_library, ensure_ascii=False))
-    parts.append(f"用户指令：{query}")
-    parts.append('输出格式：{"action":"export","tags":["武当山","雪","航拍"],"keywords":"空镜",'
-                 '"scope":"02_视频","export":{"type":"original","target":"~/Desktop/武当山备选"},'
-                 '"note":"在02_视频里找武当山雪景航拍空镜，复制原素材到桌面武当山备选"}')
+    parts.append(f"本次搜索：{query}")
+    parts.append('输出格式：{"tags":["武当山","航拍"],"keywords":"雪景 空镜",'
+                 '"note":"用武当山、航拍标签，加上雪景和空镜关键词搜索"}')
     payload = {
         "model": model,
         "messages": [{"role": "system", "content": sys}, {"role": "user", "content": "\n".join(parts)}],
         "temperature": 0.0, "stream": False, "response_format": {"type": "json_object"},
     }
     url = f"{cfg.base_url}/chat/completions"
+    # 搜索属于前台交互，不能沿用批量打标默认的 240 秒等待。调用方可传更短
+    # 上限；批量打标仍继续使用 cfg.timeout，不受这里影响。
+    try:
+        request_timeout = max(2.0, min(float(timeout if timeout is not None else cfg.timeout),
+                                       float(cfg.timeout)))
+    except (TypeError, ValueError, OverflowError):
+        request_timeout = 18.0
     try:
         r = requests.post(url, json=payload, headers={"Authorization": f"Bearer {cfg.api_key}"},
-                          timeout=cfg.timeout)
-        if r.status_code != 200:
+                          timeout=request_timeout)
+        if _should_retry_without_response_format(r):
             payload.pop("response_format", None)
             r = requests.post(url, json=payload, headers={"Authorization": f"Bearer {cfg.api_key}"},
-                              timeout=cfg.timeout)
+                              timeout=request_timeout)
     except _REQ_ERRORS as e:
-        return {"ok": False, "model": model, "error": f"连不上模型({url}): {e}", "json": None}
+        return {"ok": False, "model": model, "error": _safe_diagnostic(f"连不上模型({url}): {e}", cfg), "json": None}
     if r.status_code != 200:
-        return {"ok": False, "model": model, "error": f"HTTP {r.status_code}: {r.text[:200]}", "json": None}
+        return {"ok": False, "model": model, "error": f"HTTP {r.status_code}: {_safe_diagnostic(r.text, cfg, 200)}", "json": None}
     try:
         msg = r.json()["choices"][0]["message"]["content"]
     except (KeyError, IndexError, ValueError) as e:
-        return {"ok": False, "model": model, "error": f"返回结构异常: {e}", "json": None}
+        return {"ok": False, "model": model, "error": _safe_diagnostic(f"返回结构异常: {e}", cfg), "json": None}
     obj = P.safe_parse(msg)
     if not isinstance(obj, dict):
         return {"ok": False, "model": model, "error": "模型没给出合法 JSON", "json": None}
     tags = obj.get("tags") or []
     if isinstance(tags, str):
         tags = [tags]
-    exp = obj.get("export") if isinstance(obj.get("export"), dict) else {}
-    etype = str(exp.get("type") or "original").strip()
     return {"ok": True, "model": model, "error": None, "json": {
-        "action": "export" if str(obj.get("action") or "").strip() == "export" else "search",
         "tags": [str(t).strip() for t in tags if str(t).strip()][:12],
         "keywords": str(obj.get("keywords") or "").strip()[:80],
-        "scope": str(obj.get("scope") or "").strip()[:80],
-        "export": {"type": etype if etype in ("original", "image", "manifest") else "original",
-                   "target": str(exp.get("target") or "").strip()[:300]},
         "note": str(obj.get("note") or "").strip()[:120],
     }}
 
@@ -255,7 +322,7 @@ def list_models(cfg) -> tuple[bool, list[str], str]:
             return True, [n for n in names if n], "在线"
         return False, [], f"HTTP {r.status_code}"
     except _REQ_ERRORS as e:
-        return False, [], str(e)
+        return False, [], _safe_diagnostic(e, cfg)
 
 
 # ── mock:确定性假数据,沙箱验证用 ──

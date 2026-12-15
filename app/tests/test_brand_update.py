@@ -8,6 +8,7 @@ import app.main as main_mod
 from app.main import app, _ver_tuple
 from app import brand as brand_mod
 from app.config import get_cfg
+from app import __version__
 
 client = TestClient(app)
 
@@ -27,6 +28,22 @@ def test_api_brand_returns_builtin_author():
     d = client.get("/api/brand").json()
     assert d["brand"]["author"] == brand_mod.BRAND_BUILTIN["author"]
     assert "tampered" in d
+
+
+def test_installed_version_has_current_and_complete_local_history(monkeypatch):
+    """用户能从本机版本查到本次变更及旧版本，无需联网。"""
+    def no_network():
+        raise AssertionError("本地更新记录不应请求更新服务器")
+    monkeypatch.setattr(main_mod, "_fetch_version_info", no_network)
+    latest = client.get("/api/brand").json()
+    full = client.get("/api/changelog").json()
+    manifest = json.loads((Path(main_mod.__file__).resolve().parents[1] /
+                           "release/version.json").read_text())
+    assert latest["version"] == full["version"] == manifest["version"] == __version__
+    assert full["changelog"].split("\n## ", 1)[1].startswith(f"v{__version__} · ")
+    assert f"v{__version__}" in latest["changelog"]
+    assert "v2.4.0" in full["changelog"]  # 旧版本记录不会随最新摘要被截掉
+    assert len(full["changelog"]) > len(latest["changelog"])
 
 
 def test_assets_tampered(tmp_path):

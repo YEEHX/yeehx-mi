@@ -97,9 +97,9 @@ Hermes 自带定时任务，例如在 Hermes 里说：
 | miying_search | 自然语言搜素材 | 无（只读） |
 | miying_preview | 出代表帧 JPG 用于发图 | 无（写到 out/mcp/preview） |
 | miying_get_original | 给原片路径；超限自动转代理片 | 无（代理写到 out/mcp/proxy，原片不动） |
-| miying_export | 把命中素材复制到指定文件夹 | 仅向目标文件夹写入副本 |
+| miying_export | 把明确 `asset_ids` 对应的素材复制到指定文件夹；自然语言条件需先搜索并确认 | 仅向目标文件夹写入副本 |
 | miying_status | 服务/队列状态 | 无 |
-| miying_reveal | 在访达中弹出选中原文件（人在电脑前用） | 无（只读） |
+| miying_reveal | 在文件管理器中弹出选中原文件（人在电脑前用） | 无（只读） |
 
 对原始素材**零写入**，全链路最重的操作就是「复制」。
 

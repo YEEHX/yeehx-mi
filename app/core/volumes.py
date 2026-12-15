@@ -35,14 +35,28 @@ def find_mount_point(path: Path) -> Path:
         cur = cur.parent
 
 
-_UUID_CACHE: dict[str, str] = {}   # 挂载点 → 卷UUID（diskutil 每次最长 8 秒，根目录页每个卷都查一遍，必须缓存）
+_UUID_CACHE: dict[str, tuple[tuple[int, int], float, str]] = {}
+_UUID_CACHE_SECONDS = 2.0
+
+
+def _mount_signature(mount: Path) -> tuple[int, int] | None:
+    try:
+        st = mount.stat()
+        return st.st_dev, st.st_ino
+    except OSError:
+        return None
 
 
 def _mac_volume_uuid(mount: Path) -> str | None:
     key = str(mount)
+    signature = _mount_signature(mount)
+    if signature is None:
+        _UUID_CACHE.pop(key, None)
+        return None
     hit = _UUID_CACHE.get(key)
-    if hit is not None:
-        return hit
+    if hit is not None and hit[0] == signature and time.monotonic() - hit[1] < _UUID_CACHE_SECONDS:
+        return hit[2]
+    _UUID_CACHE.pop(key, None)
     if platform.system() != "Darwin" or not shutil.which("diskutil"):
         return None
     try:
@@ -54,7 +68,7 @@ def _mac_volume_uuid(mount: Path) -> str | None:
         data = plistlib.loads(out.stdout)
         uuid = data.get("VolumeUUID") or data.get("DiskUUID")
         if uuid:   # 只缓存成功结果；失败下次重试，避免把临时故障固化成错误身份
-            _UUID_CACHE[key] = uuid
+            _UUID_CACHE[key] = (signature, time.monotonic(), uuid)
         return uuid
     except (subprocess.SubprocessError, OSError, ValueError):
         return None
@@ -138,13 +152,31 @@ def get(volume_id: str) -> dict | None:
     return dict(r) if r else None
 
 
+def registered_many(volume_ids) -> dict[str, dict]:
+    """Batch saved labels/locations for presentation, without probing any disks.
+
+    The persisted ``online`` flag is historical, not a current identity check.
+    Cards must remain unknown until their on-demand source read is verified.
+    Never use these recorded locations to authorize reading or exporting files.
+    """
+    ids = list(dict.fromkeys(vid for vid in volume_ids if vid))
+    result = {}
+    conn = db.connect()
+    for chunk in db.chunks(ids):
+        marks = ','.join('?' for _ in chunk)
+        for row in conn.execute(f'SELECT * FROM volumes WHERE volume_id IN ({marks})', chunk):
+            result[row['volume_id']] = dict(row)
+    return result
+
+
 def list_volumes() -> list[dict]:
     rows = db.connect().execute("SELECT * FROM volumes ORDER BY name").fetchall()
     out = []
     for r in rows:
         d = dict(r)
-        d["online"] = bool(d.get("last_mount") and Path(d["last_mount"]).exists())
-        if not d["online"] and _rediscover(d["volume_id"]) is not None:
+        mount = resolve_mount(d["volume_id"])
+        d["online"] = mount is not None
+        if mount is not None and str(mount) != d.get("last_mount"):
             d = dict(get(d["volume_id"]) or d)   # 找回了（如 Windows 盘符漂移）：取更新后的行
             d["online"] = True
         out.append(d)
@@ -176,16 +208,34 @@ def _rediscover(volume_id: str) -> Path | None:
     return None
 
 
-def resolve_mount(volume_id: str) -> Path | None:
+def resolve_mount(volume_id: str, *, refresh: bool = False) -> Path | None:
     """卷当前挂载点（在线才返回）。盘未挂载 → None（视为离线，绝不判删除）。"""
     v = get(volume_id)
     if not v:
         return None
     if v.get("last_mount"):
         p = Path(v["last_mount"])
+        if refresh:
+            _UUID_CACHE.pop(str(p), None)
         if p.exists():
-            return p
-    return _rediscover(volume_id)
+            try:
+                # A mount path can be reused by a different disk, or remain as an
+                # ordinary directory after eject. Existence alone proves neither identity.
+                if peek(p)["volume_id"] == volume_id:
+                    if refresh and not v.get("uuid"):
+                        # Name/capacity is adequate for a browsing hint, never proof
+                        # for deleting records or transferring annotation ownership.
+                        return None
+                    return p
+            except OSError:
+                pass
+        _UUID_CACHE.pop(str(p), None)
+    if refresh:
+        _REDISCOVER_FAIL.pop(volume_id, None)
+    found = _rediscover(volume_id)
+    if refresh and found is not None and not (get(volume_id) or {}).get("uuid"):
+        return None
+    return found
 
 
 def abspath(asset: dict) -> Path | None:

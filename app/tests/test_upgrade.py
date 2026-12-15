@@ -18,15 +18,26 @@ import app.main as main_mod
 @pytest.fixture()
 def fresh_env(tmp_path, monkeypatch):
     """给本文件每个测试一套干净的库/out/扫描根，结束后恢复全局单例。"""
+    import os
     out = tmp_path / "new" / "app" / "out"
     out.mkdir(parents=True)
+    old_db, old_out = os.environ.get("YEEHX_DB"), os.environ.get("YEEHX_OUT")
     monkeypatch.setenv("YEEHX_DB", str(out / "miying.sqlite"))
     monkeypatch.setenv("YEEHX_OUT", str(out))
     cfgmod._CFG = None                       # Config 是单例：换 env 后强制重载
     monkeypatch.setattr(main_mod, "_UPGRADE_SCAN_PARENT", tmp_path)
     db.adopt_db()                            # 全线程换到这套空库
     yield tmp_path
-    cfgmod._CFG = None                       # env 由 monkeypatch 还原，这里把单例们请回原位
+    # 坑：monkeypatch 的 env 还原发生在本 fixture teardown **之后**——
+    # 这里若直接 adopt_db()，读到的还是临时库路径，恢复的其实是错的库，
+    # 后续模块全部写进将被回收的 tmp 目录（2026-07-14 被 v2.4.0 新测试踩出）。
+    # 所以先手动把 env 恢复到位，再请单例们回原位。
+    for k, v in (("YEEHX_DB", old_db), ("YEEHX_OUT", old_out)):
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    cfgmod._CFG = None
     db.adopt_db()
 
 

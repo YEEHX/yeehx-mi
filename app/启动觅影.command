@@ -57,10 +57,23 @@ else
     arm64)  PBS_T="aarch64-apple-darwin" ;;
     *)      PBS_T="x86_64-apple-darwin" ;;
   esac
-  PBS_URL="https://registry.npmmirror.com/-/binary/python-build-standalone/20260623/cpython-3.12.13+20260623-${PBS_T}-install_only_stripped.tar.gz"
+  PBS_FILE="cpython-3.12.13+20260623-${PBS_T}-install_only_stripped.tar.gz"
+  PBS_URL="https://registry.npmmirror.com/-/binary/python-build-standalone/20260623/$PBS_FILE"
+  CHECKSUMS="$APP_DIR/runtime-checksums.sha256"
+  EXPECTED_SHA=""
+  if [ -f "$CHECKSUMS" ]; then
+    EXPECTED_SHA=$(awk -v file="$PBS_FILE" '$2 == file { print $1; exit }' "$CHECKSUMS")
+  fi
+  if ! printf '%s' "$EXPECTED_SHA" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "✗ 安全校验清单缺失或无此机型：$PBS_FILE"
+    echo "  为防止安装来源不明的运行时，已停止自动下载。"
+    open "https://www.python.org/downloads/macos/"
+    read -n1 -p "请从 Python 官网安装 3.12 后，按任意键退出"; exit 1
+  fi
   mkdir -p "$APP_DIR/runtime"
-  # gzip 自带校验：解不开 = 没下完整；-C - 支持断点续传，--retry 3 抗抖动
+  # 下载后必须与仓库内固定 SHA-256 一致；不匹配时 fail closed，绝不解压执行。
   if curl -L --retry 3 -C - --max-time 600 -o "$APP_DIR/runtime/pbs.tar.gz" "$PBS_URL" \
+     && [ "$(shasum -a 256 "$APP_DIR/runtime/pbs.tar.gz" | awk '{print $1}')" = "$EXPECTED_SHA" ] \
      && tar -xzf "$APP_DIR/runtime/pbs.tar.gz" -C "$APP_DIR/runtime" \
      && PYOK "$APP_DIR/runtime/python/bin/python3"; then
     rm -f "$APP_DIR/runtime/pbs.tar.gz"
@@ -69,10 +82,10 @@ else
   else
     rm -f "$APP_DIR/runtime/pbs.tar.gz"
     echo ""
-    echo "自动下载没成功（网络或镜像问题）。手动装一次也很快："
-    echo "  即将打开国内镜像下载页 —— 下载 .pkg 后双击安装，一路继续即可。"
+    echo "自动下载未通过（网络故障、文件不完整或 SHA-256 不一致）。"
+    echo "  为安全起见没有安装该文件。即将打开 Python 官方下载页。"
     echo "装好后请再双击一次本文件。"
-    open "https://mirrors.huaweicloud.com/python/3.12.8/python-3.12.8-macos11.pkg"
+    open "https://www.python.org/downloads/macos/"
     read -n1 -p "按任意键退出"; exit 1
   fi
 fi
@@ -89,25 +102,33 @@ if [ ! -d "$VENV" ]; then
   "$PYBIN" -m venv "$VENV"
 fi
 source "$VENV/bin/activate"
-REQ_HASH=$(shasum -a 256 "$APP_DIR/requirements.txt" | awk '{print $1}')
+REQ_FILE="$APP_DIR/requirements.lock.txt"
+OPTIONAL_FILE="$APP_DIR/requirements-optional.lock.txt"
+if [ ! -f "$REQ_FILE" ]; then
+  echo "✗ 缺少固定依赖清单 requirements.lock.txt，拒绝安装未锁定依赖。"
+  read -n1 -p "按任意键退出"; exit 1
+fi
+REQ_HASH=$({ shasum -a 256 "$REQ_FILE"; [ -f "$OPTIONAL_FILE" ] && shasum -a 256 "$OPTIONAL_FILE"; } | shasum -a 256 | awk '{print $1}')
 HASH_FILE="$VENV/.req_hash"
 MIRROR="https://pypi.tuna.tsinghua.edu.cn/simple"
 if [ ! -f "$HASH_FILE" ] || [ "$(cat "$HASH_FILE" 2>/dev/null)" != "$REQ_HASH" ]; then
   echo "检查/安装依赖（共约 80MB，首次约 1-5 分钟；进度条在动就没卡住。之后启动秒开）…"
-  pip install -i "$MIRROR" --upgrade pip >/dev/null 2>&1 || true
   # 清华镜像优先（用户几乎全在国内；官方源直连常年只有几十 kB/s，
-  # "慢"不会触发失败回退，用户会误以为卡死——2026-07-06 朋友实测教训）；镜像挂了才回官方源
-  if ! pip install -i "$MIRROR" -r "$APP_DIR/requirements.txt" 2>"$APP_DIR/pip_err.log"; then
+  # "慢"不会触发失败回退，用户会误以为卡死——2026-07-06 朋友实测教训）；镜像挂了才回官方源。
+  # 不在启动时升级 pip；所有安装内容均由带哈希的锁文件决定。
+  if ! pip install --require-hashes -i "$MIRROR" -r "$REQ_FILE" 2>"$APP_DIR/pip_err.log"; then
     echo "国内镜像安装失败，自动换官方源重试…"
-    pip install -r "$APP_DIR/requirements.txt" 2>>"$APP_DIR/pip_err.log" || {
+    pip install --require-hashes -r "$REQ_FILE" 2>>"$APP_DIR/pip_err.log" || {
       echo ""
       echo "✗ 依赖安装失败（两个源都试过了）。常见原因：网络不通 / 代理拦截。"
       echo "  报错细节在 app/pip_err.log，把它发给玩椰即可。"
       read -n1 -p "按任意键退出"; exit 1; }
   fi
-  # 可选组件：装不上不影响启动（HEIC=iPhone照片；pywebview=独立窗口，缺了走浏览器）
-  pip install -i "$MIRROR" pillow-heif >/dev/null 2>&1 || pip install pillow-heif >/dev/null 2>&1 || true
-  pip install -i "$MIRROR" "pywebview>=5.0" >/dev/null 2>&1 || pip install "pywebview>=5.0" >/dev/null 2>&1 || true
+  # 可选组件：同样用完整哈希锁；装不上不影响启动（缺 pywebview 就走浏览器）。
+  if [ -f "$OPTIONAL_FILE" ]; then
+    pip install --require-hashes -i "$MIRROR" -r "$OPTIONAL_FILE" >/dev/null 2>&1 \
+      || pip install --require-hashes -r "$OPTIONAL_FILE" >/dev/null 2>&1 || true
+  fi
   echo "$REQ_HASH" > "$HASH_FILE"
   echo "依赖就绪。"
 else
@@ -148,9 +169,24 @@ fi
 WINDOW=1
 grep -q '"window_mode"[[:space:]]*:[[:space:]]*false' "$APP_DIR/out/app_settings.json" 2>/dev/null && WINDOW=0
 python -c 'import webview' >/dev/null 2>&1 || WINDOW=0
-# 残留的旧窗口进程也验明正身收掉（desktop 会自带服务子进程）
-for P in $(ps ax -o pid= -o command= 2>/dev/null | grep "[a]pp.desktop" | awk '{print $1}'); do
+# 残留的旧窗口进程也验明正身收掉（desktop 会自带服务子进程）。先温和退出并
+# 确认进程消失，再启动新窗口，避免两个 WKWebView 同时争用同一 storage_path。
+OLD_WINDOWS=$(ps ax -o pid= -o command= 2>/dev/null | grep "[a]pp.desktop" | awk '{print $1}')
+for P in $OLD_WINDOWS; do
   kill "$P" 2>/dev/null || true
+done
+for _ in $(seq 1 20); do
+  STILL_RUNNING=""
+  for P in $OLD_WINDOWS; do
+    if ps -p "$P" >/dev/null 2>&1; then
+      STILL_RUNNING="$STILL_RUNNING $P"
+    fi
+  done
+  [ -z "$STILL_RUNNING" ] && break
+  sleep 0.1
+done
+for P in $STILL_RUNNING; do
+  kill -9 "$P" 2>/dev/null || true
 done
 if [ "$WINDOW" = "1" ]; then
   echo "启动觅影（独立窗口）…（日志：app/out/app.log）"

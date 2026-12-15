@@ -14,6 +14,6 @@ blake3>=0.4                   # 内容指纹（缺了自动用 sha256 兜底）
 # 装不上自动回落浏览器模式——绝不因为一个窗口壳卡住整个启动。
 # pillow-heif：HEIC/iPhone 照片解码。启动脚本会单独 best-effort 安装，
 # 不写进必装清单（个别 Python 版本暂无 wheel 时不至于卡住整个启动）。
-# 发布/复现环境用固定版本：pip install -r requirements.lock.txt
+# 启动/发布/复现使用带全部传递依赖与哈希的 requirements.lock.txt；本文件只声明兼容范围。
 fastmcp==3.4.2              # MCP server（Hermes 等外部 Agent 接入）。钉死版本：
                             # >=2 会让 pip 解析器在几十个版本间回溯，国内网络容易装炸

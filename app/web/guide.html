@@ -3,155 +3,442 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>觅影使用说明 · 玩椰 YEEHX</title>
+<title>觅影图文与动态使用说明 · 玩椰 YEEHX</title>
+<link rel="icon" href="/web/觅影-logo.png">
+<script src="/web/theme-bootstrap.js"></script>
 <style>
-:root{--bg:#101014;--panel:#17171c;--line:#26262e;--text:#e8e8ec;--muted:#9a9aa6;--gold:#d4a843;--red:#c0392b}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:15px/1.75 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
-.wrap{max-width:860px;margin:0 auto;padding:32px 20px 80px}
-h1{font-size:26px;margin:6px 0 2px}
-h2{font-size:19px;margin:44px 0 10px;padding-top:18px;border-top:1px solid var(--line)}
-h2 small{color:var(--muted);font-weight:400;font-size:13px;margin-left:8px}
-p,li{color:var(--text)}
-.muted{color:var(--muted)}
-.gold{color:var(--gold)}
-img{max-width:100%;border-radius:10px;border:1px solid var(--line);margin:10px 0;display:block}
-img.inline{display:inline-block;vertical-align:middle;margin:0 4px;height:34px;width:auto;border-radius:7px}
-.tip{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--gold);border-radius:8px;padding:10px 14px;margin:12px 0;font-size:14px}
-.warn{border-left-color:var(--red)}
-code,kbd{background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:1px 7px;font-size:13px}
-.toc{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:18px 0;font-size:14px}
-.toc a{color:var(--gold);text-decoration:none;margin-right:14px;white-space:nowrap;line-height:2}
-a{color:var(--gold)}
-.footer{margin-top:56px;padding:22px;text-align:center;background:var(--panel);border:1px solid var(--line);border-radius:12px}
-.footer .btn{display:inline-block;margin:6px 6px 0;padding:7px 16px;border:1px solid var(--line);border-radius:8px;color:var(--text);text-decoration:none;font-size:14px}
-.footer .btn:hover{border-color:var(--gold);color:var(--gold)}
-blockquote{margin:10px 0;padding:8px 14px;border-left:3px solid var(--line);color:var(--muted);background:var(--panel);border-radius:0 8px 8px 0}
+html{scroll-behavior:smooth;background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.78 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif}
+a{color:var(--accent);text-decoration:none}
+.shell{width:min(1180px,calc(100% - 32px));margin:0 auto;padding:22px 0 90px}
+.top{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:13px;padding:10px 12px;margin-bottom:28px;border:1px solid var(--line);border-radius:11px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(20px)}
+.top a{display:inline-flex;align-items:center;min-height:32px;padding:4px 10px;border-radius:7px;color:var(--text)}
+.top a:hover{background:var(--panel-3);color:var(--accent)}.top-title{color:var(--muted);font-size:13px}.spacer{flex:1}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:42px;align-items:center;padding:38px 4px 42px}
+.eyebrow{color:var(--accent);font-size:12px;font-weight:850;letter-spacing:.17em}
+h1{font-size:clamp(34px,5vw,58px);line-height:1.06;letter-spacing:-.045em;margin:11px 0 18px}
+.lead{max-width:760px;margin:0;color:var(--muted);font-size:17px}
+.hero-brand{position:relative;isolation:isolate;overflow:hidden;padding:16px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(145deg,color-mix(in srgb,var(--panel) 88%,var(--accent) 12%),var(--panel) 55%,color-mix(in srgb,var(--panel-2) 88%,var(--gold) 12%));box-shadow:0 24px 70px rgba(0,0,0,.12)}
+.hero-brand:before,.hero-brand:after{content:"";position:absolute;z-index:-1;border-radius:999px;filter:blur(34px);pointer-events:none}.hero-brand:before{width:200px;height:150px;left:-80px;top:-70px;background:color-mix(in srgb,var(--accent) 20%,transparent)}.hero-brand:after{width:210px;height:160px;right:-80px;bottom:-90px;background:color-mix(in srgb,var(--gold) 17%,transparent)}
+.brand-person{display:grid;grid-template-columns:86px minmax(0,1fr);gap:14px;align-items:center}.brand-person .avatar{width:86px;height:86px;object-fit:cover;border-radius:16px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line-2));box-shadow:0 12px 34px color-mix(in srgb,var(--accent) 14%,transparent)}.brand-person b{display:block;font-size:16px}.brand-person span{display:block;margin-top:3px;color:var(--muted);font-size:12px}
+.brand-signature{display:flex;align-items:center;justify-content:center;min-height:62px;margin-top:14px;padding:9px 16px;border:1px solid color-mix(in srgb,var(--accent) 18%,var(--line));border-radius:12px;background:linear-gradient(120deg,var(--panel-2),color-mix(in srgb,var(--panel-3) 90%,var(--accent) 10%))}.brand-signature img{display:block;width:100%;max-height:46px;object-fit:contain;filter:drop-shadow(0 4px 12px color-mix(in srgb,var(--accent) 16%,transparent))}
+.principles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:6px 0 30px}.principles>div{min-height:118px;padding:16px;border:1px solid var(--line);border-radius:11px;background:linear-gradient(145deg,var(--panel),color-mix(in srgb,var(--panel-2) 92%,var(--accent) 8%))}.principles b{display:block;margin-bottom:5px;color:var(--accent);font-size:17px}.principles span{color:var(--muted);font-size:13px}
+.toc{display:flex;gap:7px;flex-wrap:wrap;padding:12px;margin-bottom:34px;border:1px solid var(--line);border-radius:11px;background:var(--panel)}.toc a{padding:5px 10px;border-radius:7px;color:var(--muted);font-size:13px}.toc a:hover{background:var(--panel-3);color:var(--text)}
+.section{padding:50px 0 10px;border-top:1px solid var(--line);scroll-margin-top:72px}.section-head{display:grid;grid-template-columns:72px minmax(0,1fr);gap:18px;align-items:start;margin-bottom:19px}.num{color:var(--accent);font:760 34px/1 ui-monospace,SFMono-Regular,Menlo,monospace;opacity:.78}
+h2{margin:0 0 7px;font-size:27px;line-height:1.28;letter-spacing:-.025em}h3{margin:26px 0 8px;font-size:18px}h4{margin:0 0 7px;font-size:15px}p{margin:8px 0}.muted{color:var(--muted)}
+.grid2,.grid3{display:grid;gap:12px;margin:15px 0}.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.card,.tip,.persona{padding:16px 18px;border:1px solid var(--line);border-radius:11px;background:var(--panel)}.card b,.persona b{display:block;margin-bottom:5px}.card p,.persona p{margin:0;color:var(--muted);font-size:13px}.tip{border-left:3px solid var(--accent);font-size:14px}.tip.warn{border-left-color:#d64545}.tip strong{color:var(--accent)}
+.purpose{display:block;margin-bottom:6px;color:var(--accent);font-size:11px;font-weight:850;letter-spacing:.08em}
+.demo{position:relative;margin:21px 0 18px;overflow:hidden;border:1px solid var(--line-2);border-radius:15px;background:#070707;box-shadow:0 24px 68px rgba(0,0,0,.17)}.demo video{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#070707}.demo figcaption{position:absolute;left:13px;right:auto;bottom:13px;display:flex;align-items:center;gap:8px;max-width:calc(100% - 26px);padding:7px 11px;border:1px solid rgba(255,255,255,.17);border-radius:8px;background:rgba(0,0,0,.72);color:#fff;font-size:12px;backdrop-filter:blur(9px)}.demo figcaption:before{content:"";flex:0 0 auto;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 13px var(--accent)}
+.cursor{position:absolute;left:var(--x1,15%);top:var(--y1,15%);width:22px;height:28px;filter:drop-shadow(0 2px 2px #000);animation:cursorMove var(--cursor-dur,9.6s) cubic-bezier(.45,0,.28,1) infinite;pointer-events:none}.cursor:before{content:"";display:block;width:0;height:0;border-top:25px solid #fff;border-right:16px solid transparent;transform:rotate(-12deg)}.cursor:after{content:"";position:absolute;left:-11px;top:-11px;width:40px;height:40px;border:2px solid var(--accent);border-radius:50%;animation:clickPulse var(--cursor-dur,9.6s) ease-out infinite}
+@keyframes cursorMove{0%,14%{left:var(--x1);top:var(--y1)}38%,53%{left:var(--x2);top:var(--y2)}76%,100%{left:var(--x3);top:var(--y3)}}@keyframes clickPulse{0%,34%,50%,72%,100%{opacity:0;transform:scale(.45)}38%,76%{opacity:.95;transform:scale(1.12)}}
+.steps{display:grid;gap:8px;margin:15px 0}.step{display:grid;grid-template-columns:30px minmax(0,1fr);gap:10px;padding:12px 14px;border:1px solid var(--line);border-radius:9px;background:var(--panel)}.step>span:first-child{display:grid;place-items:center;width:25px;height:25px;border-radius:50%;background:var(--accent-dim);color:var(--accent);font-weight:850}
+.compare{width:100%;margin:14px 0;border:1px solid var(--line);border-collapse:separate;border-spacing:0;border-radius:11px;overflow:hidden}.compare th,.compare td{padding:11px 13px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:13px}.compare th{background:var(--panel-2)}.compare td{background:var(--panel)}.compare tr:last-child td{border-bottom:0}
+.route{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:16px 0}.route>div{position:relative;padding:13px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);text-align:center}.route>div:not(:last-child):after{content:"›";position:absolute;right:-8px;top:50%;z-index:2;transform:translate(50%,-50%);color:var(--accent);font-size:20px}.route b{display:block}.route span{display:block;margin-top:2px;color:var(--muted);font-size:11px}
+.path-note{padding:9px 12px;border:1px dashed var(--line-2);border-radius:8px;background:var(--panel-2);color:var(--muted);font:12px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+.mode{display:inline-flex;align-items:center;min-height:29px;padding:2px 10px;border:1px solid var(--line-2);border-radius:7px;background:var(--panel-3);font-weight:720;color:var(--text)}.mode.ai{border-color:var(--accent);color:var(--accent)}
+kbd,code{display:inline-flex;align-items:center;min-height:23px;padding:1px 7px;border:1px solid var(--line-2);border-bottom-width:2px;border-radius:5px;background:var(--panel-3);color:var(--text);font-size:12px}
+.keys{display:flex;gap:7px;flex-wrap:wrap}.keys span{display:inline-flex;align-items:center;gap:5px;color:var(--muted)}
+.privacy{display:grid;grid-template-columns:1fr 1fr;gap:12px}.privacy .card{position:relative;overflow:hidden}.privacy .card:after{content:"";position:absolute;width:150px;height:100px;right:-45px;bottom:-55px;border-radius:50%;background:color-mix(in srgb,var(--accent) 13%,transparent);filter:blur(25px)}
+.footer-brand{display:grid;grid-template-columns:70px minmax(0,1fr) 190px;gap:16px;align-items:center;margin-top:54px;padding:20px;border:1px solid var(--line);border-radius:13px;background:linear-gradient(135deg,var(--panel),color-mix(in srgb,var(--panel-2) 90%,var(--accent) 10%))}.footer-brand .avatar{width:70px;height:70px;object-fit:cover;border-radius:13px;border:1px solid var(--line-2)}.footer-brand .signature{width:100%;max-height:48px;object-fit:contain}.links{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.links a{padding:3px 8px;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-size:12px}
+@media(max-width:940px){.hero{grid-template-columns:1fr 260px}.principles{grid-template-columns:1fr 1fr}.route{grid-template-columns:repeat(3,1fr)}.route>div:nth-child(3):after{display:none}.grid3{grid-template-columns:1fr 1fr}}
+@media(max-width:760px){.hero{grid-template-columns:1fr}.hero-brand{display:none}.section-head{grid-template-columns:52px 1fr}.grid2,.grid3,.privacy{grid-template-columns:1fr}.route{grid-template-columns:1fr 1fr}.route>div:after{display:none}.footer-brand{grid-template-columns:58px 1fr}.footer-brand .avatar{width:58px;height:58px}.footer-brand .signature{display:none}}
+@media(max-width:520px){.shell{width:min(100% - 20px,1180px)}.top-title,.top .spacer+a{display:none}.principles{grid-template-columns:1fr}.section-head{grid-template-columns:1fr}.num{font-size:21px}.compare{display:block;overflow-x:auto}.demo{margin-left:-4px;margin-right:-4px}.cursor{display:none}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.cursor{display:none}}
+.v3-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;margin:22px 0}
+.v3-grid article{min-width:0}.v3-grid h3{font-size:19px;margin:12px 0 8px}.v3-grid p{font-size:15px;margin:0 0 1em}.v3-grid .demo{margin:0 0 .8em}
+.v3-grid .n{font-size:13px;color:var(--gold);font-weight:700;letter-spacing:.07em;margin-right:10px}
+.v3-grid .demo video{background:#0e0c0b}
+@media(max-width:820px){.v3-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
-<div class="wrap">
+<main class="shell">
+  <nav class="top">
+    <a href="/">← 返回觅影</a>
+    <span class="top-title">图文与动态使用说明</span>
+    <span class="spacer"></span>
+    <a href="#first">第一次使用</a>
+    <a href="#faq">遇到问题</a>
+  </nav>
 
-<div style="display:flex;align-items:center;gap:12px"><a href="/" style="text-decoration:none;font-size:13px">← 返回觅影</a><span class="muted" style="font-size:13px">觅影 MiYing · 图文使用说明</span></div>
-<h1>拍过的，都能轻松找到。</h1>
-<p class="muted">这份说明带你从第一次打开到熟练使用，每一步都有图。随时可从顶栏 <b>?</b> 或「关于觅影」再次打开。</p>
+  <header class="hero">
+    <div>
+      <div class="eyebrow">MIYING GUIDE · v3.0.0</div>
+      <h1>让 AI 看懂每一段拍摄，让人和 Agent 都能一句话找到镜头。</h1>
+      <p class="lead">觅影把图片和视频理解成可管理的描述与标签：拍了什么、在哪里拍、有没有地标、天气与氛围怎样、用了什么拍法。你也可以手动补充和修正。整理后的资料库既能供你自然语言搜索，也能让 Agent 按条件调用素材，接入自动选片、生产和剪辑工作流。原始媒体始终只读。</p>
+    </div>
+    <div class="hero-brand">
+      <div class="brand-person">
+        <img class="avatar" src="/web/brand/yeehx-avatar.jpg" alt="玩椰头像">
+        <div><b>觅影 · 玩椰 YEEHX</b><span>拍过的，都能轻松找到。</span><span style="color:var(--gold)">极尽创意 MAX CREATIVITY</span></div>
+      </div>
+      <div class="brand-signature"><img src="/web/brand/yeehx-signature.png" alt="YeehX 签名"></div>
+    </div>
+  </header>
 
-<div class="toc" style="display:grid;grid-template-columns:1fr 1fr;gap:8px 20px;font-size:14px;line-height:1.7">
-<div style="grid-column:1/-1" class="muted">它能干什么 · 30 秒版</div>
-<div><b class="gold">找</b>　十几 TB 素材一句话调出——地标、颜色、天气、氛围都能搜</div>
-<div><b class="gold">看</b>　每段素材一张代表帧，零延迟速览整块硬盘</div>
-<div><b class="gold">用</b>　批量导出原片 / 单帧底图 / 清单，不用开剪辑软件</div>
-<div><b class="gold">接</b>　AI 助手可直接指挥觅影找素材、发原片（MCP）</div>
+  <section class="principles" aria-label="觅影能帮你完成的四件事">
+    <div><b>浏览与选择</b><span>在素材库沿真实硬盘路径看片、筛选图片或视频，并批量选中需要处理的镜头。</span></div>
+    <div><b>理解与搜索</b><span>打标把画面变成描述和标签，标签把语言统一，让人和 Agent 都能搜到素材。</span></div>
+    <div><b>收藏与复用</b><span>把特别好的镜头打星收进精选，建立长期可反复使用的个人素材收藏。</span></div>
+    <div><b>选片与交付</b><span>把当前任务要用的素材放进项目，再批量导出 4K 图片、原片或 Final Cut 素材池。</span></div>
+  </section>
+
+  <nav class="toc">
+    <a href="#v3">新版演示</a><a href="#who">适合谁</a><a href="#first">快扫与打标</a><a href="#lut">相机与 LUT</a><a href="#ai">AI 与隐私</a><a href="#pages">六个页面能做什么</a><a href="#search">搜索与预览</a><a href="#tags">标签</a><a href="#projects">选片与交付</a><a href="#reference-spec">参考图导出</a><a href="#settings">设置与安全</a><a href="#keys">快捷键</a><a href="#faq">常见问题</a>
+  </nav>
+
+  <section class="section" id="v3">
+<div class="section-head"><div class="num">3.0</div><div><h2>从找回一帧到交付一场戏</h2>
+<p>从公开版 v2.1.2 升级后，先试试卡片扫视、时间码片段和图片找素材。要交给剪辑师时，把整素材和片段放进同一个项目。</p></div></div>
+<div class="tip">旧版用户请先停止旧版并单独备份 <code>app/out</code>。新版解压在旧版旁边，首次进入按提示搬家。核对项目、标签和星级后再考虑清理旧版。</div>
+<p class="muted">以下为界面动效演示。点播放可暂停、重播或全屏。识别结果和任务用时仅作示例。</p>
+<div class="v3-grid"><article id="how-scan"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="第一次建库" poster="/web/guide/scan.jpg"><source src="/web/guide/scan.mp4" type="video/mp4"></video></figure><h3><span class="n">01</span>第一次建库</h3><p>打开「工具 → 快扫文件夹」，选择一个拍摄目录并确认范围。快扫会登记目录，抽取少量代表素材。回到素材库，选中重要文件夹点「打标」，为未完成的素材补充描述和标签。进度在「任务」里。</p></article>
+<article id="how-model"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="让 AI 看懂画面" poster="/web/guide/model.jpg"><source src="/web/guide/model.mp4" type="video/mp4"></video></figure><h3><span class="n">02</span>让 AI 看懂画面</h3><p>进入「设置 → AI 与搜索」，在「已保存连接」中添加本地或 API 连接，保存后点「获取模型」。在「各功能使用的模型」分别设置打标、图片找素材等用途。先用少量照片验证看图能力，再批量打标。</p></article>
+<article id="how-search"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="找回日落那一秒" poster="/web/guide/search.jpg"><source src="/web/guide/search.mp4" type="video/mp4"></video></figure><h3><span class="n">03</span>找回日落那一秒</h3><p>点搜索框旁的「全库」，输入「武汉 长江 日落 航拍」，按回车。普通搜索依赖已有文件名、标签、备注等文字。只查当前目录或硬盘可切到「此夹」或「此盘」。滚到接近底部时会载入下一批。</p></article>
+<article id="how-scrub"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="不打开视频也能看片" poster="/web/guide/scrub.jpg"><source src="/web/guide/scrub.mp4" type="video/mp4"></video></figure><h3><span class="n">04</span>不打开视频也能看片</h3><p>把鼠标放在视频卡片上左右移动，沿原片时间轴扫视。移开鼠标就停止读取。需要原片在线且格式可直接播放，扫视画面不套 LUT。点画面打开大图，点文件名查看详情。</p></article>
+<article id="how-frame"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="从视频取一张 4K 静帧" poster="/web/guide/frame.jpg"><source src="/web/guide/frame.mp4" type="video/mp4"></video></figure><h3><span class="n">05</span>从视频取一张 4K 静帧</h3><p>在大图里拖动进度条，停在想要的一帧。点「导出此帧·4K」，输出最长边不超过 3840 像素的 JPG。需要更多像素可展开旁边的菜单，选原分辨率。只想换卡片画面就点「设为预览图」。</p></article>
+<article id="how-rate"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="给好镜头打星" poster="/web/guide/rate.jpg"><source src="/web/guide/rate.mp4" type="video/mp4"></video></figure><h3><span class="n">06</span>给好镜头打星</h3><p>打开卡片右下角的「…」，移到评分栏，点第四颗星。保存后菜单收起，卡片显示星级。再点相同星级可取消。进入「精选」回看长期收藏的素材。</p></article>
+<article id="how-project"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="跨硬盘选片" poster="/web/guide/project.jpg"><source src="/web/guide/project.mp4" type="video/mp4"></video></figure><h3><span class="n">07</span>跨硬盘选片</h3><p>勾选卡片，点「加入项目」。可以选已有项目，也可以输入项目名后新建并加入。整素材只保存引用，重复加入会去重。打开「项目」可关联真实文件夹、编排顺序、补充备注。</p></article>
+<article id="how-clip"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="只记下要用的那几秒" poster="/web/guide/clip.jpg"><source src="/web/guide/clip.mp4" type="video/mp4"></video></figure><h3><span class="n">08</span>只记下要用的那几秒</h3><p>点视频文件名，展开「预览与片段 → 片段与时间码」。在起点和终点分别点「取当前时间」，也可以直接输入秒数。填写片段名，选目标项目，点「保存片段」。原片不会被裁切。</p></article>
+<article id="how-edit"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="把片段交给剪辑" poster="/web/guide/edit.jpg"><source src="/web/guide/edit.mp4" type="video/mp4"></video></figure><h3><span class="n">09</span>把片段交给剪辑</h3><p>打开项目的已选清单，勾选需要的素材和片段，点「导出所选」。选好文件夹和「送到 Final Cut」，生成 FCPXML 后在 Final Cut 检查媒体、范围与备注。直接拖出会带走整条原文件。</p></article>
+<article id="how-image"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="用参考图找素材" poster="/web/guide/image.jpg"><source src="/web/guide/image.mp4" type="video/mp4"></video></figure><h3><span class="n">10</span>用参考图找素材</h3><p>打开「工具 → 图片找素材」，拖入一张 10 MB 以内的 JPG、PNG 或 WebP。点击「识图并查找」才会调用视觉模型。它会先提取主体和场景，再用关键词查库。可调整检索词继续查找。</p></article>
+<article id="how-spec"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="给 AI 生成准备底图" poster="/web/guide/spec.jpg"><source src="/web/guide/spec.mp4" type="video/mp4"></video></figure><h3><span class="n">11</span>给 AI 生成准备底图</h3><p>进入「工具 → 参考图导出」，加入图片或整个文件夹。核对预设、长边、输出格式和预估大小，选择输出位置后点「导出副本」。本地处理会按需缩放或补边，保留完整构图。</p></article>
+<article id="how-safe"><figure class="demo"><video controls muted loop playsinline preload="none" aria-label="给资料库做一份备份" poster="/web/guide/safe.jpg"><source src="/web/guide/safe.mp4" type="video/mp4"></video></figure><h3><span class="n">12</span>给资料库做一份备份</h3><p>在「设置 → 备份与安全 → 备份与恢复」里选择目标文件夹，按需勾选缩略图，点「创建备份包」。恢复前先预览，确认暂存后重启生效。原片和模型密钥需要另行保管。</p></article>
 </div>
+<p>浏览时按需读取原片。常用文件夹可主动保存预览图，硬盘离线时仍有小图可看。隐藏目录前请核对预览图清理数量，取消隐藏不会自动找回已清理的预览图。</p>
+<p>如需整理 DJI 辅助文件，从「工具 → DJI 辅助清理」检查清单。确认后会移动选中的辅助文件，先核对路径并保留备份。</p></section>
+  <section class="section" id="who">
+    <div class="section-head"><div class="num">01</div><div><h2>先判断：这个软件是不是为你准备的</h2><p class="muted">素材越多、年份越长、相机越杂，觅影越有价值。</p></div></div>
+    <div class="grid3">
+      <div class="persona"><b>大量实拍素材</b><p>移动硬盘、阵列和桌面里混放着多年图片与视频，仅靠文件夹名已经找不回来。</p></div>
+      <div class="persona"><b>灰片与直出并存</b><p>D-Log、D-Log M、S-Log3、RED Log 等低对比素材和普通直出混在一起，浏览时难以快速判断内容。</p></div>
+      <div class="persona"><b>需要反复选镜头</b><p>同一批素材会服务短视频、宣传片、纪录片和客户项目，需要搜索、评分、备注和重新定位。</p></div>
+    </div>
+    <h3>觅影真正建立的是一条“素材可理解”链路</h3>
+    <div class="route">
+      <div><b>原始拍摄</b><span>图片、视频与拍摄信息</span></div>
+      <div><b>AI 理解</b><span>内容、地点、地标、氛围、拍法</span></div>
+      <div><b>人工校正</b><span>补标签、改描述、统一别名</span></div>
+      <div><b>可搜索资料库</b><span>关键词与自然语言都能找</span></div>
+      <div><b>Agent 调用</b><span>按条件返回明确素材</span></div>
+      <div><b>自动化生产</b><span>选片、项目、导出与剪辑</span></div>
+    </div>
+    <h3>开始前需要什么</h3>
+    <div class="grid2">
+      <div class="card"><b>必须</b><p>把素材硬盘接到电脑；保持原来的文件夹结构和原始媒体；给觅影自己的资料库留出数据库、备份和处理时的临时空间。浏览默认不保存缩略图。</p></div>
+      <div class="card"><b>可选</b><p>一个支持看图的本地模型或 OpenAI 兼容 API；需要预览灰片时，再准备可靠来源的 <code>.cube</code> LUT。</p></div>
+    </div>
+    <div class="tip"><strong>安全底线：</strong>觅影读取原始图片和视频，但不会改名、移动、覆盖或删除原片。标签、描述、星级、项目已选清单和设置保存在觅影自己的资料库中；离线小图只在你主动保存时生成。</div>
+  </section>
 
-<img src="guide/demo.gif" alt="搜索 → 选中 → 导出 演示">
+  <section class="section" id="first">
+    <div class="section-head"><div class="num">02</div><div><h2>先让大硬盘能搜，再把重要素材精细打标</h2><p class="muted">快扫和打标不是两个必须依次完成的步骤，而是两种不同深度的整理方式：快扫覆盖范围大、开始得快；打标理解得更细、搜索得更准。</p></div></div>
+    
+    <table class="compare">
+      <thead><tr><th></th><th>直接浏览</th><th>快扫（可选）</th><th>打标</th></tr></thead>
+      <tbody>
+        <tr><td><b>适合范围</b></td><td>眼前这个文件夹</td><td>一整块大硬盘或很大的素材根目录</td><td>一个文件夹，或当前选中的图片与视频</td></tr>
+        <tr><td><b>主要目的</b></td><td>已经知道素材在哪时，直接进文件夹看片和选择</td><td>不知道素材散落在哪时，先给整块盘建立一张可搜索的“地图”</td><td>让选中范围内的每条素材都得到自己的描述和标签</td></tr>
+        <tr><td><b>处理深度</b></td><td>只登记当前打开的文件夹</td><td>登记全部素材；每个含素材的文件夹挑少量代表素材，临时准备小图并进行 AI 分析</td><td>逐条临时准备小图并调用 AI，保存描述、标签和颜色结果后清理小图</td></tr>
+        <tr><td><b>能否单独使用</b></td><td>可以；可逐个文件夹浏览和打标</td><td>可以；不要求随后立刻完整打标</td><td>可以；不要求事先快扫</td></tr>
+        <tr><td><b>何时再用</b></td><td>随时进入新的文件夹</td><td>接入新盘、盘内新增大量文件后</td><td>新素材入库、模型升级、描述不准确时</td></tr>
+      </tbody>
+    </table>
+    <div class="tip"><strong>先分清两个问题：</strong>原片预览解决的是“我已经找到这个文件，想看看里面拍了什么”；快扫解决的是“我有一整块大硬盘，根本不知道需要的镜头在哪个文件夹”。两者并不重复。</div>
+    <div class="tip"><strong>浏览、打标和导出画面分别保存选择：</strong>打开文件夹就按可见范围读取原片，离屏、切换和关闭时释放，不自动完整读取每条视频或生成代理。手动更换「打标画面」只记录素材与时间点，并提示重新打标后生效，不会偷偷调用 AI。颜色只保存识别结果，清理旧封面不会删掉颜色筛选依据。</div>
+    <div class="tip"><strong>完成数量看清范围：</strong>卡片常驻显示未打标、已打标、排队／处理中、失败或待更新。文件夹的数量标明本层范围；未完整登记时会明确提示。有画面、继承标签或锁定都不等于完成，可筛选「未完成」后继续处理。</div>
+    <div class="steps">
+      <div class="step"><span>A</span><div><b>只整理这次拍摄：</b>直接进入文件夹，选择具体素材或文件夹，点红色「打标」。可以从头到尾不使用快扫。</div></div>
+      <div class="step"><span>B</span><div><b>第一次接入多年素材盘：</b>点顶部「工具 → 快扫文件夹」选择硬盘或素材根目录。觅影会进入每个含素材的文件夹，登记其中全部素材，再挑少量代表素材进行 AI 分析，保存描述和标签，临时画面用完清理。这样不必逐条分析整盘，就能很快开始搜索。</div></div>
+      <div class="step"><span>C</span><div><b>搜到大致位置后：</b>例如搜索“武当山云海”命中了某个代表素材，就进入它所在的文件夹继续看片。确定这个文件夹很重要时，再对整个文件夹点「打标」，以后就能精确搜索到其中每条素材。</div></div>
+      <div class="step"><span>↻</span><div><b>模型升级后重做：</b>再次点「打标」，勾选“使用当前模型重新打标已有结果”。人工标签、备注、星级、锁定和项目不会被覆盖。</div></div>
+    </div>
+    <div class="tip"><strong>最容易记住的一句话：</strong>快扫给整块盘画地图，帮你先找到可能装着目标素材的文件夹；打标再逐条看懂重要文件夹里的素材。历史大盘先快扫、常用范围再打标，能用较少时间和 API 成本换来更实用的搜索结果。</div>
+  </section>
 
-<div class="toc">
-<a href="#s1">① 安装启动</a><a href="#s2">② 快扫建库</a><a href="#s3">③ 界面地图</a><a href="#s4">④ 找素材</a><a href="#s5">⑤ 看片选片</a><a href="#s6">⑥ 导出</a><a href="#s7">⑦ AI 模型</a><a href="#s8">⑧ 待复核与标签库</a><a href="#s9">⑨ 同步</a><a href="#s10">⑩ LUT 与 RED</a><a href="#s11">⑪ 接入 AI 助手</a><a href="#faq">常见问题</a>
-</div>
+  <section class="section" id="lut">
+    <div class="section-head"><div class="num">03</div><div><h2>相机信息与 LUT：先识别，再调整显示与导出</h2><p class="muted">觅影尽量从可靠元数据判断设备与色彩配置；证据不足时不会凭画面猜相机。</p></div></div>
+    
+    <div class="path-note">演示文件夹：YEEHXCUT / 2025storage / 武昌 / 250514_黄鹤楼测试御4_黄鹤楼江边 · 58 条素材</div>
+    <h3>觅影能读取什么</h3>
+    <div class="grid2">
+      <div class="card"><b>设备与拍摄信息</b><p>优先读取文件和容器里的品牌、机型、镜头、拍摄时间、分辨率、帧率、时长等信息；DJI SRT 等随片文件也可补充拍摄信息。</p></div>
+      <div class="card"><b>可信的 Log 线索</b><p>识别到可信记录后，可自动匹配 DJI D-Log / D-Log M、Sony S-Log3、RED Log3G10 等预览 LUT；没有可靠证据就保持原样。</p></div>
+    </div>
+    <h3>归档总原则：整卡复制，不只挑画面文件</h3>
+    <p class="muted">最稳妥的做法，是给每次拍摄新建一个目录，把存储卡顶层的全部目录原样复制进去。不要先改名或拆散代理、XML、SRT、RMD 等旁车文件；这些文件既能帮助觅影判断，也可能被厂商软件和 Final Cut 使用。</p>
+    <div class="grid2">
+      <div class="card"><b>DJI：视频与同名 SRT 放在一起</b><p>保留原始 <code>.MP4/.MOV</code>；开启相机字幕后，再保留同目录、同名的 <code>.SRT</code>。觅影可从 SRT 读取 D-Log / D-Log M、时间、GPS、高度和曝光等信息。任一方改名或分开放置都会失去自动关联。</p></div>
+      <div class="card"><b>Sony：DCIM 与完整 M4ROOT</b><p>照片保留 <code>.ARW</code> 及同拍的 JPG/HEIF；视频保留原始 <code>.MP4/.MOV/.MXF</code>，并保留 <code>M4ROOT/CLIP</code>。若相机生成 <code>M4ROOT/SUB</code> 代理、<code>M4ROOT/WAV</code> 音频或 XML，也一起归档。觅影目前只在原始容器出现可信字段时自动判断 S-Log3。</p></div>
+      <div class="card"><b>Nikon：NEF、MOV/MP4 与 N‑RAW 母版</b><p>照片保留 <code>.NEF</code> 及同拍 JPG/HEIF；普通视频保留原始 <code>.MOV/.MP4</code>。使用 N‑RAW 时，保留 <code>.NEV</code> 母版及相机生成的同名 MP4 代理和完整目录。当前觅影能登记 NEF、MOV/MP4，但还不能直接登记或预览 NEV，N‑Log 也不会被自动套 LUT。</p></div>
+      <div class="card"><b>Panasonic：PRIVATE / PANA_GRP / CONTENTS 不拆散</b><p>照片保留 <code>.RW2</code> 及同拍 JPG；视频保留原始 <code>.MOV/.MP4/.MXF</code>。AVCHD 机型保留整个 <code>PRIVATE/AVCHD</code>，P2 机型保留整个 <code>CONTENTS</code>，其它机型的 <code>PANA_GRP</code> 也原样保留。不要只从卡结构中拿出一个 MXF。当前 V‑Log 需要手动选择 LUT。</p></div>
+      <div class="card"><b>Canon：DCIM、XFVC 与 CRM 目录</b><p>照片保留 <code>.CR3/.CR2</code> 及同拍 JPG/HEIF；普通视频保留原始 <code>.MP4/.MOV/.MXF</code>。XF‑AVC / XF‑HEVC 保留 <code>XFVC/REEL_*</code>；Cinema RAW Light 保留 <code>CRM/REEL_*</code> 和全部 <code>.CRM</code>。当前觅影能登记 CR3/CR2 与常见视频，但还不能直接登记或预览 CRM，Canon Log 需要手动选择 LUT。</p></div>
+      <div class="card"><b>RED：完整 RDC、全部 R3D 分段与 RMD</b><p>不要只取其中一个 <code>.R3D</code> 分段。完整 <code>.RDC</code> 文件夹是母版，<code>.RMD</code> 可保存随片设置。觅影可登记 R3D 并按 RED Log3G10 预览，但抽帧和逐帧读取依赖 RED 官方组件。</p></div>
+    </div>
+    <div class="tip"><strong>“应该保留”不等于“觅影当前全部支持”：</strong>完整卡结构保护的是拍摄母版和未来兼容性。当前自动 LUT 的可靠范围是 DJI 同名 SRT、Sony 原始容器中的可信 S-Log3 字段和 RED R3D；Nikon N‑Log、Panasonic V‑Log、Canon Log 请手动选 LUT。<code>.NEV</code> 和 <code>.CRM</code> 目前应归档保存，但不会出现在觅影素材卡片中。</div>
+    <div class="path-note">厂商资料：<a href="https://helpguide.sony.net/ilc/2620/v1/en/contents/252h_import_pc.html" target="_blank" rel="noopener">Sony 文件结构</a> · <a href="https://onlinemanual.nikonimglib.com/z9/en/06_video_recording_01.html" target="_blank" rel="noopener">Nikon NEV / MOV / MP4</a> · <a href="https://eww.pavc.panasonic.co.jp/hdw/oi/HC-X2/pdf/HC-X2_X20_DVQP2766_full_eng.pdf" target="_blank" rel="noopener">Panasonic 卡结构</a> · <a href="https://cam.start.canon/en/C023/manual/html/UG-08_Set-up_0030.html" target="_blank" rel="noopener">Canon XFVC / CRM</a></div>
+    <div class="tip"><strong>RED R3D 预览：</strong>觅影不附带 RED 的专有解码组件。请先从 RED 官网安装免费的 <a href="https://www.red.com/downloads" target="_blank" rel="noopener">REDCINE-X PRO</a>；觅影会调用其中的 REDline 读取元数据和抽帧。未安装时，R3D 仍可登记、按路径和已有文字搜索，但不能抽取画面、逐帧预览或送给 AI 识别。安装后可重新打开预览；打标需要另行操作。不同编码的支持情况以实际读取结果为准。</div>
+    <h3>安装和使用 LUT</h3>
+    <div class="steps">
+      <div class="step"><span>1</span><div>打开「设置 → 素材与预览 → LUT 预设」，点「选择 .cube 新增」。</div></div>
+      <div class="step"><span>2</span><div>回素材库选择一个文件夹或素材，点工具栏「LUT」，选择 D-Log、D-Log M、S-Log3、RED Log3G10 或自己的 LUT。</div></div>
+      <div class="step"><span>3</span><div>在详情预览中查看调整结果；正式导出可应用所选 LUT。普通浏览仍直接显示原片，已经主动保存的离线小图会刷新；不会因此新增长期封面，也不会改写原片。</div></div>
+    </div>
+    <div class="tip"><strong>优先级：</strong>单条素材手动 LUT ＞ 文件夹 LUT ＞ 自动识别。选「直出」表示明确不要自动 LUT；选「继承」则重新跟随上级文件夹或自动识别。</div>
+  </section>
 
-<h2 id="s1">① 安装启动 <small>只做一次</small></h2>
-<div class="tip"><b>支持 macOS 和 Windows</b>（mac：Apple Silicon 体验最佳，Intel 可用；AI 打标走本地 Ollama 或 API 均可）。</div>
-<p>解压 zip → 进 <code>app</code> 文件夹 → <b>mac 双击 <code>启动觅影.command</code>，Windows 双击 <code>启动觅影.bat</code></b>。第一次自动装依赖要等 1-5 分钟，之后秒开。<b>关窗口 = 退出觅影</b>；手动停用 <code>停止觅影.command</code>（Windows：<code>停止觅影.bat</code>）。</p>
-<div class="tip warn"><b>mac 弹"无法打开，来自身份不明开发者"？</b>右键点击 <code>启动觅影.command</code> →「打开」→ 再点「打开」。macOS 的正常拦截，只需这一次。<b>Windows 弹 SmartScreen 蓝框？</b>点「更多信息」→「仍要运行」。Windows 需要 <a href="https://www.python.org/downloads/windows/" target="_blank">Python ≥ 3.10</a>（启动脚本会检查并引导安装，装时勾选 Add python.exe to PATH）。</div>
-<p><b>你只需准备</b>：一台 Mac ＋ Python ≥ 3.10（没有会引导安装）。<br>
-<b>脚本自动装</b>：全部运行依赖 ＋ 独立窗口 / HEIC 两个可选件（装不上自动跳过），网络不畅自动切国内镜像。<br>
-<b>按需自装</b>：Ollama（本地免费 AI，见⑦）、REDCINE-X PRO（看 R3D，见⑩）、厂商还原 LUT（见⑩）。</p>
-<img src="guide/01_first_run.jpg" alt="第一次打开">
+  <section class="section" id="ai">
+    <div class="section-head"><div class="num">04</div><div><h2>AI 打标：本地模型与 API 怎么选</h2><p class="muted">AI 只负责理解画面和文字。即使不配置 AI，快扫、浏览、原片预览、手动标签、快速搜索、精选、项目和导出仍然可用。</p></div></div>
+    
+    <div class="privacy">
+      <div class="card"><b>本地 Ollama</b><p>代表画面和文字在本机处理，不发送给云端服务商。优点是隐私可控、没有按次 API 费用；缺点是依赖电脑性能，模型下载大，批量处理通常较慢。必须选择支持图片输入的视觉模型。</p></div>
+      <div class="card"><b>OpenAI 兼容 API</b><p>通常更快、更省本机算力。打标时会把代表帧、文件名与必要路径线索、可读取的相机信息和标签词表发送给你自己配置的 API 服务商；不会上传整段视频，也不会发送到玩椰或 YEEHX 的服务器。服务商如何保存数据，以其隐私政策为准。</p></div>
+    </div>
+    <h3>推荐选择</h3>
+    <p>先在设置中保存命名连接，再分别为打标、图片找素材、搜索理解、画面文字和语音转写指定模型。「连接成功」只说明服务可达，还需测试所用能力；能看图不等于能转写。已创建任务保留创建时的模型选择，本地失败不会自动转到在线服务。</p>
+    <table class="compare">
+      <thead><tr><th>场景</th><th>建议</th></tr></thead>
+      <tbody>
+        <tr><td>客户保密素材、未发布内容、人物隐私较多</td><td>优先本地模型；打标前先用少量素材验证速度和结果</td></tr>
+        <tr><td>日常风景、公开活动、数千条素材需要快速整理</td><td>使用可信的云端 API；先小批量测试费用和标签风格</td></tr>
+        <tr><td>十几 TB 的历史盘</td><td>先快扫全盘，只对真正会用的文件夹调用 AI 打标</td></tr>
+        <tr><td>模型更换或提示词升级</td><td>选定范围重新打标，不要无条件重做整个资料库</td></tr>
+      </tbody>
+    </table>
+    <div class="tip"><strong>两个功能不要混在一起：</strong>顶部「AI」按钮会请“搜索理解”选定的模型把一句话拆成可见的标签和关键词，例如把“雨夜里一个人的孤独感”理解为“夜景、人物、独处、宁静”；“含义相似搜索”则比较文字含义，让没有写出“孤独感”三个字、但描述为“一人背影走在空旷街道”的素材也有机会排到前面。后者需要文本 Embedding 模型，视觉打标模型通常不能直接代替。</div>
+    <div class="tip"><strong>开启后自动保持更新：</strong>在“设置 → AI 与搜索”勾选「启用含义相似搜索」。觅影会使用已保存的本机含义模型，未配置时可准备本机 Ollama 模型。已有素材、新增素材和文字修改会在后台补齐索引；关闭开关即停止自动维护，已建索引保留。自动补齐只使用本机连接，不会转到在线服务；它处理名称、路径、标签、描述与备注，不读取或上传图片、视频。</div>
+    <div class="tip"><strong>开源与安全：</strong>觅影的应用代码以 AGPL-3.0 开放源代码，可在 <a href="https://github.com/YEEHX/yeehx-mi" target="_blank" rel="noopener">GitHub</a> 查看和审计。开源不等于替云端服务商作隐私承诺：选择本地模型时，画面不离开本机；选择云端 API 时，代表帧会去你填写的服务地址，因此仍应阅读该服务商的隐私政策。</div>
+  </section>
 
-<h2 id="s2">② 建库：快扫一块盘 <small>第一次用必做</small></h2>
-<p>点右上角 <img class="inline" src="guide/ui_btn_quickscan.png" alt="快扫文件夹"> 选一块硬盘或大文件夹：登记素材 → 生成缩略图 → 建立可搜索底稿。进度在右下角，期间可正常使用。</p>
-<div class="tip"><b>放心扫：</b>原素材永远只读——绝不重命名 / 移动 / 删除 / 修改你的任何文件；所有数据只写进 <code>app/out/</code>。</div>
-<p>从首跑向导到建起第一个可搜索的库，30 秒看完：</p>
-<img src="guide/demo_firstrun.gif" alt="首跑向导与快扫建库">
-<div class="tip"><b>原理（先懂这个，后面全顺）：</b>觅影 = 让 AI 看懂你的素材库，你用人话搜，AI 助手替你调用。三步缺一不可：<b>登记</b>（记下文件在哪，AI 还看不见）→ <b>生图</b>（抽代表帧，这是 AI 的眼睛）→ <b>打标</b>（AI 看图 + 参考路径/文件名写描述挂标签，才算看懂）。没图/没标签的素材，选中点「生图」「打标」随时补。<b>文件夹名起好 = 给 AI 递线索</b>：「2024_黄鹤楼_航拍」比「新建文件夹(3)」让 AI 理解清楚一个量级——针对以后归档新素材；已入库的别特意改名（改名会被当成搬家去重新对账）。</div>
-<p><b>快扫 vs 扫描</b>：快扫每夹只抽 2 张代表图快速建底稿；重点文件夹再「扫描文件夹」精扫——登记全部、补齐缩略图、逐一打标：</p>
-<img src="guide/demo_scanfull.gif" alt="扫描文件夹精扫入库">
+  <section class="section" id="pages">
+    <div class="section-head"><div class="num">05</div><div><h2>六个页面分别能帮你完成什么</h2><p class="muted">先记住每个页面解决的问题，再学习里面的按钮；不必按照固定顺序把六页走一遍。</p></div></div>
+    <div class="route">
+      <div><b>素材库</b><span>日常浏览与选择</span></div>
+      <div><b>待复核</b><span>拦住不可靠的新词</span></div>
+      <div><b>标签</b><span>让素材能被准确搜索</span></div>
+      <div><b>精选</b><span>长期收藏好素材</span></div>
+      <div><b>项目</b><span>一次任务选片与交付</span></div>
+      <div><b>设置</b><span>按自己的习惯调整工具</span></div>
+    </div>
+    
+    <div class="grid3">
+      <div class="card"><span class="purpose">日常入口</span><b>素材库：浏览和选择素材</b><p>按真实硬盘结构看片，用地点、天气、内容等条件缩小范围，再预览、比较和批量选择。标签、LUT、打星、加入项目与导出都是选片后的处理手段。</p></div>
+      <div class="card"><span class="purpose">质量关口</span><b>待复核：决定 AI 新词能不能留下</b><p>AI 临时提出的新标签先在这里排队。接受可靠的词，拒绝含糊或重复的词，避免词表越来越乱、搜索越来越不准。</p></div>
+      <div class="card"><span class="purpose">搜索基础</span><b>标签：让素材能被理解和搜索</b><p>统一标签名称、别名、定义和参考图，让“黄鹤楼景区”和“黄鹤楼公园”等说法指向同一概念，人和 Agent 才能稳定找到素材。</p></div>
+      <div class="card"><span class="purpose">长期收藏</span><b>精选：保存值得反复使用的好素材</b><p>给特别好的镜头打星，集中形成跨项目的长期收藏。以后做新片时，可直接从精选重新发现和复用这些镜头。</p></div>
+      <div class="card"><span class="purpose">当前任务</span><b>项目：真实文件夹与已选清单</b><p>关联当前任务的文件夹，把整素材和可用片段加入已选清单；勾选后导出 4K 图片、复制主文件，或送到 Final Cut。</p></div>
+      <div class="card"><span class="purpose">个性化与维护</span><b>设置：让觅影适合你的设备和习惯</b><p>选择界面配色与浏览方式，配置 AI、LUT、隐私、导出、窗口访问和备份；平时不必频繁进入。</p></div>
+    </div>
+    <h3>新版入口怎么找</h3>
+    <table class="compare">
+      <thead><tr><th>位置</th><th>常用入口</th><th>使用方式</th></tr></thead>
+      <tbody>
+        <tr><td>顶栏第一层</td><td>搜索、任务、浏览模式、工具、打标</td><td>常用按钮采用等尺寸的图标加短文字；鼠标停留可见完整中文用途。「打标」保留主操作颜色。</td></tr>
+        <tr><td>顶栏第二层</td><td>素材库、待复核、标签、精选、项目、设置</td><td>页面切换独立成行，搜索框不再与全部按钮挤在一起。</td></tr>
+        <tr><td>素材操作栏</td><td>全选、取消选择、加入项目、预览、导出、更多</td><td>勾选卡片后，常用操作直接显示。其他批量操作在「更多」中。</td></tr>
+        <tr><td>工具</td><td>三个工具与低频管理</td><td>顶部「工具」直接列出「参考图导出」「图片找素材」「DJI 辅助清理」；下方保留快扫、帮助和低频管理。选中图片后，素材栏「参考图」可送入导出工具。</td></tr>
+      </tbody>
+    </table>
+    <div class="tip"><strong>各页各用需要的空间：</strong>素材库与搜索保留左侧筛选；待复核、标签、精选、项目和设置从左侧开始展示内容，不预留空筛选栏。项目与待复核有各自的操作栏，标签与设置把操作放在对应内容旁。切页加载时不会暂留上一页的操作。</div>
+    <div class="tip"><strong>两种参考图入口：</strong>「参考图导出」只在本机转换、缩放和补边，不调用模型；「图片找素材」会使用当前配置的视觉模型理解图片，再检索素材库。三个工具各用独立窗口，关闭再打开可恢复最近任务；下方保留的动态演示展示原有操作流程，入口位置以新版文字说明为准。</div>
+    <h3>同一套功能，两种浏览方式</h3>
+    
+    <div class="grid2">
+      <div class="card"><span class="purpose">整理效率优先</span><b>默认模式</b><p>卡片更紧凑，侧栏标签和批量工具一直可见，适合搜索、勾选、多选、打标、加标签和批量导出。</p></div>
+      <div class="card"><span class="purpose">画面观看优先</span><b>看片模式</b><p>隐藏常驻侧栏并放大画面，让素材墙更沉浸，适合集中比较构图、色彩和镜头内容；需要筛选时再呼出浮动面板。</p></div>
+    </div>
+  </section>
 
-<h2 id="s3">③ 界面地图 <small>30 秒认全</small></h2>
-<img src="guide/ui_nav.png" alt="五入口">
-<p><b>素材库</b> 浏览和找 · <b>待复核</b> AI 提的新词等你确认 · <b>标签库</b> 标签管理后台 · <b>精选库</b> 打过星的好素材 · <b>设置</b> 模型 / 类目 / LUT / 备份。</p>
-<p>选中素材后用工具栏，每个按钮都有悬停说明：</p>
-<img src="guide/ui_toolbar.png" alt="工具栏">
-<div class="tip"><b>四个核心动作，各干一件事：</b><br>
-<b>快扫 / 扫描</b>　把素材"登记"进库——快扫抽样建底稿，扫描全量精整理；没登记的素材觅影不知道它存在<br>
-<b>生图</b>　生成代表帧缩略图——速览靠它认出素材、打标靠它给 AI 看、导出静帧直接取它<br>
-<b>打标</b>　让 AI 看图写标签和描述——打完才能被"人话"搜到，Agent 调用时才知道这段拍的是什么<br>
-<b>同步</b>　硬盘新增素材的增量对账——新增补进来，打过的不重打</div>
+  <section class="section" id="search">
+    <div class="section-head"><div class="num">06</div><div><h2>在素材库里搜索、筛选和预览</h2><p class="muted">先决定“在哪找”，再决定“按文字找”还是“让 AI 理解一句话”。</p></div></div>
+    
+    <div class="path-note">演示文件夹：YEEHXCUT / 2025storage / 武昌 / 250723_黄鹤楼光谷东湖_白云日出日落 / …航拍 · 97 条视频</div>
+    <div class="grid2">
+      <div class="card"><b><span class="mode">AI 关</span> 快速搜索</b><p>直接匹配标签、AI 描述、备注、别名、文件名和精确地点，不先调用模型改写整句话。设置中开启「含义相似搜索」后，也会补充相似结果；完整文件名或不含扩展名的精确匹配只返回文字结果。</p></div>
+      <div class="card"><b><span class="mode ai">AI 开</span> 自然语言搜索</b><p>先让模型把“雨夜里一个人的孤独感”理解成可见条件，再执行搜索。AI 只负责找素材，不执行“导出前三条”等操作。</p></div>
+    </div>
+    <div class="steps">
+      <div class="step"><span>1</span><div><b>范围：</b>全库 / 此盘 / 此夹。进入文件夹后优先用“此夹”，避免旧素材把结果淹没。</div></div>
+      <div class="step"><span>2</span><div><b>模式：</b>明确关键词用 AI 关；描述情绪、构图或画面组合时用 AI 开。</div></div>
+      <div class="step"><span>3</span><div><b>继续筛：</b>结果页仍能点左侧标签、删除某个条件，或切换全部 / 图片 / 视频。卡片底部左侧「在访达中显示」选中真实文件，右侧「库内定位」回到觅影中的所在文件夹。离线素材会提示先连接原片。</div></div>
+    </div>
+    <div class="tip"><strong>一键清除：</strong>输入框有内容时会出现「×」。点它会清除关键词和筛选，并回到搜索前所在的硬盘或文件夹路径。</div>
+    <p class="muted">颜色、标签与媒体类型会在当前查询和文件夹的结果中继续缩小范围。含义搜索的筛选数量与结果保持一致，结果为零时不会自动换成全库其它素材。</p>
 
-<h2 id="s4">④ 找素材：三种方式</h2>
-<p><b>1. 直接搜</b>：顶栏搜索框输关键词回车，标签 / 别名 / 备注 / 文件名 / AI 描述都能命中。地标、颜色、天气、氛围随意组合——剪一支《长江的颜色》？挨个搜「紫色 长江」「金色 长江」「粉色 长江」，拍到过就能找到。</p>
-<img src="guide/02_search_grid.jpg" alt="搜索结果">
-<p><b>2. 左侧标签筛选</b>：按类目点选、叠加收窄，搜不准时最可靠。</p>
-<p><b>3. AI 找素材（金框）</b>：一句话描述，可带范围和导出指令，如「在 02_视频 里找武当山雪景航拍空镜，导出到桌面武当山备选」。AI 先给你看结果和"AI 理解"，<b>导出必须经你确认</b>。调模型慢几秒正常，Esc 取消。</p>
-<blockquote>AI 只有两个权限：搜索（只读）和导出（复制）。它没有任何能动你原始素材的通道。</blockquote>
+    <h3>原片怎么预览</h3>
+    
+    <div class="grid2">
+      <div class="card"><b>卡片画面</b><p>可见卡片自动读取原片画面，无需先打标。视频停留后左右移动鼠标可扫视不同时间；扫视结束后释放当前读取，离屏时释放卡片画面。特殊格式按需临时解码，失败会显示原因。</p></div>
+      <div class="card"><b>大图与详情</b><p>点画面开大图原片；点标题文字打开详情。视频可播放、逐帧、循环和改变速度，详情可查看拍摄信息、描述、标签和备注。</p></div>
+    </div>
+    <h3>详情卡不会挡住主页面</h3>
+    <p>点素材文件名打开右侧详情卡；点页面空白处收起，点搜索框时同一次点击即可输入。点另一张素材的文件名可直接切换详情。工具窗口和需要确认的操作使用独立标题与背景，确认框仍会暂时阻止主页面操作。</p>
+    <div class="grid2">
+      <div class="card"><b>备注与描述各自保留草稿</b><p>输入时自动把草稿保存在这台电脑的当前浏览器或桌面窗口资料中。关闭详情、切换素材、重新打开页面后，回到同一素材会恢复草稿；状态文字会说明它尚未保存到素材。浏览器与桌面窗口的草稿不保证互通。</p></div>
+      <div class="card"><b>明确保存，明确丢弃</b><p>「保存备注」只保存备注，「保存描述」只保存描述，不会清掉另一项未保存的文字。保存失败仍保留草稿；只有点「丢弃草稿」并确认才会丢弃。若本机存储空间已满，页面会提示先保存到素材再关闭窗口。</p></div>
+    </div>
+  </section>
 
-<h2 id="s5">⑤ 看片、选片</h2>
-<p>最基础的两个动作：<b>点缩略图看大图，点卡片标题看详情</b>——</p>
-<img src="guide/demo_basics.gif" alt="基础浏览：大图与详情">
-<p>点缩略图 = 全屏大图：<kbd>←</kbd><kbd>→</kbd> 翻页 · <kbd>1-5</kbd> 打星 · <kbd>0</kbd> 取消 · <kbd>Esc</kbd> 关闭。点卡片标题 = 详情抽屉（备注 / 标签 / 在 Finder / 资源管理器中显示）。</p>
-<img src="guide/03_lightbox.jpg" alt="全屏大图">
-<p>键盘流：方向键移动 · 空格选中 · 回车大图 · <kbd>I</kbd> 详情 · <kbd>A</kbd> 全选 · Shift+勾选范围多选。打过星的都进精选库。</p>
+  <section class="section" id="tags">
+    <div class="section-head"><div class="num">07</div><div><h2>标签：让素材能够被语言准确搜索</h2><p class="muted">标签的目的不是给卡片添颜色，而是把画面变成统一、可搜索的语言，让你和 Agent 都能找到它。</p></div></div>
+    
+    <div class="tip"><strong>用户最终得到什么：</strong>打标把“这段视频拍了什么、在哪里、什么天气、什么氛围、用了什么拍法”写成标签；标签负责消除同义词和重复词。词表越干净，普通搜索、AI 搜索和 Agent 调用越可靠。</div>
+    <div class="grid2">
+      <div class="card"><b>手动编辑</b><p>点击标签，可修改名称、类目、别名和定义。别名适合“黄鹤楼公园 / 黄鹤楼景区”这类同义写法。</p></div>
+      <div class="card"><b>参考图</b><p>给重要人物、地标或固定视觉概念挑 1–3 张代表图。从已登记素材按需预览并选择，不要求先生成封面，保存的是素材引用；另行添加图片文件时，才保存一份独立的标签参考图。</p></div>
+      <div class="card"><b>拖动合并</b><p>把一个标签拖到另一个标签上，确认后源标签成为别名，已有素材关系并入目标标签。</p></div>
+      <div class="card"><b>拖动换类目</b><p>把标签拖到“地点、天气、内容、拍法、氛围、来源、角色”等类目区，可调整归属和颜色。</p></div>
+    </div>
+    <div class="tip"><strong>整理顺序：</strong>先处理待复核的新词，再在标签合并重复词、补别名和参考图，最后继续打标。模型拿到更干净的标签后，后续结果会更稳定。</div>
+  </section>
 
-<h2 id="s6">⑥ 拿走素材：导出</h2>
-<p>勾选素材（卡片左上角 ✓），点 <img class="inline" src="guide/ui_btn_export.png" alt="导出">：</p>
-<img src="guide/05_export.jpg" alt="导出弹窗">
-<p><b>复制原素材</b>（进剪辑）· <b>导出图片/帧</b>（每条视频取封面帧存图——<span class="gold">给 AI 喂真实底图的神器</span>，20 张原图不用开剪辑软件）· <b>清单</b>（JSON / CSV / TXT / Premiere / FCPXML）。导出永远是复制，原素材原地不动。真实成果：</p>
-<img src="guide/demo_export_result.gif" alt="导出图片帧的真实成果">
+  <section class="section" id="projects">
+    <div class="section-head"><div class="num">08</div><div><h2>选片与交付：精选长期收藏，项目完成当前任务</h2><p class="muted">精选保存长期值得复用的好素材；项目则把这一次要用的素材选到一起，再批量交给 AI 生成、剪辑软件或指定文件夹。</p></div></div>
+    
+    <h3>鼠标拖选</h3>
+    <div class="steps">
+      <div class="step"><span>1</span><div>把鼠标放到卡片左上角选择框，按住约 <b>0.2 秒</b>，不要立刻松开。</div></div>
+      <div class="step"><span>2</span><div>开始拖过其它卡片。起点原来没选中，就一路选中；起点已经选中，就一路取消。</div></div>
+      <div class="step"><span>3</span><div>松开鼠标后，用素材栏批量加标签、打星、加入项目或导出；锁定、同步等低频操作在顶部「工具」中。<kbd>Shift</kbd> + 点击仍可做连续范围选择。</div></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><span class="purpose">长期收藏</span><b>精选</b><p>按 <kbd>1</kbd>–<kbd>5</kbd> 或工具栏“打星”，把你认为特别好、未来还会反复使用的镜头收藏起来。它不属于某一个项目。</p></div>
+      <div class="card"><span class="purpose">一次任务的选片清单</span><b>项目</b><p>把当前视频、客户任务或 AI 生成需要的素材集中到一起。它只保存引用，不复制原片；可拖动排序、写用途备注，最后一次性导出。</p></div>
+    </div>
+    <h3>项目最重要的结果：把选好的素材批量交付</h3>
+    <p>项目关联真实文件夹，可以添加其它目录和素材库引用，混合查看 AI 与实拍素材。来源与媒体类型分开筛选，AI／实拍多选表示任一来源，来源不明显示「未确认」。从访达拖入文件或文件夹添加的是引用；在桌面 APP 中使用「复制文件」或「拖出文件」传递真实文件，卡片内部拖动则用于清单排序。</p>
+    <p>在详情保存片段时选清目标项目；整素材与片段共同出现在项目的已选清单，保留画面、范围、备注和顺序，重开后仍可找到。导出只处理明确勾选的内容。</p>
+    <table class="compare">
+      <thead><tr><th>你接下来要做什么</th><th>项目里选择</th><th>会得到什么</th></tr></thead>
+      <tbody>
+        <tr><td>把镜头交给即梦、Seedance 等 AI 做图生视频或视觉生成</td><td><b>4K 图片（片段取入点画面）</b></td><td>每个勾选项一张最长边不超过 3840 的 JPG；片段取入点，整素材使用所选导出时间，可应用当前 LUT；不会改动打标画面</td></tr>
+        <tr><td>把选中的拍摄母版集中到剪辑盘、客户目录或协作文件夹</td><td><b>复制整素材主文件</b></td><td>把登记的主素材复制到指定文件夹；不移动、不改写原片</td></tr>
+        <tr><td>直接在 Final Cut 继续筛选、看标签和剪辑</td><td><b>送到 Final Cut</b></td><td>生成所选整素材与片段的导入文件，再请求 Final Cut 打开；需在 Final Cut 中确认真正导入结果</td></tr>
+        <tr><td>交给 Agent、脚本或表格流程继续处理</td><td><b>JSON / CSV</b></td><td>包含路径、标签、描述、备注和项目顺序的轻量清单</td></tr>
+      </tbody>
+    </table>
+    <div class="tip"><strong>定位只是辅助：</strong>搜索结果、精选和项目里的「库内定位」用于回到觅影中的所在文件夹；「在访达中显示」用于选中真实文件，方便换 LUT、改标签或比较同组镜头；它不是项目存在的主要目的。</div>
+    <h3>需要进入 Final Cut 时</h3>
+    <div class="steps">
+      <div class="step"><span>1</span><div>在素材库或搜索结果中选中镜头，点「加入项目」，选择已有项目或新建项目。</div></div>
+      <div class="step"><span>2</span><div>进入项目的已选清单，勾选这次要交付的整素材与片段，按需要调整顺序、填写备注。筛选后看到的数量不等于实际勾选数量。</div></div>
+      <div class="step"><span>3</span><div>点「导出所选 → 送到 Final Cut」，选择保存位置。觅影先生成导入文件，再请求 Final Cut 打开；本步骤只写引用，不复制媒体。</div></div>
+      <div class="step"><span>4</span><div>在 Final Cut 中确认导入，并检查素材、片段范围、标签和备注。生成文件、打开应用和完成导入是三个不同结果。</div></div>
+    </div>
+    <table class="compare">
+      <thead><tr><th>觅影里的内容</th><th>进入 Final Cut 后</th></tr></thead>
+      <tbody>
+        <tr><td>项目里的素材</td><td>成为引用原始文件位置的素材；所选片段保留支持的范围</td></tr>
+        <tr><td>地点、天气、内容、拍法等有效标签</td><td>成为带类目前缀的 Keywords，例如“地点·武汉”</td></tr>
+        <tr><td>AI 描述、素材备注、项目内备注、项目总说明和星级</td><td>合并写入对应素材的 Notes，选镜时可以直接看到</td></tr>
+        <tr><td>5 星素材（可选开关）</td><td>同时标记为 Favorite；在 Final Cut 浏览器中会显示绿色 Favorite 评分，可用“Favorites”过滤器只看这些优先镜头</td></tr>
+      </tbody>
+    </table>
+    <div class="tip"><strong>边界要说清楚：</strong>此次用于导入素材与片段，不做自动粗剪，也不会替你创建剪辑时间线。直接拖入真实文件时，媒体是否复制由 Final Cut 的导入设置决定。硬盘需保持挂载；路径改变后，应在 Final Cut 中重新链接媒体。</div>
+  </section>
 
-<h2 id="s7">⑦ AI 模型：连不连、怎么连 <small>保姆级</small></h2>
-<p>不连模型：扫描 / 浏览 / LUT / 手动标签 / 按词搜索全可用。连上才有：自动打标 + AI 找素材。设置 → AI 模型，两张卡片二选一：</p>
-<img src="guide/08_settings.jpg" alt="设置页">
-<p><b>路线 A · 本地 Ollama</b>（完全免费，全程不出网）：</p>
-<p>1. <a href="https://ollama.com" target="_blank">ollama.com</a> 下载对应系统版本并启动（mac 菜单栏 / Windows 托盘出现小羊驼图标）→ 2. 拉视觉模型：<b>推荐 Qwen3.6 A3B</b>（MoE 只激活小部分参数，快且稳）——在 ollama.com/library 搜 <code>qwen3.6</code> 选 A3B 视觉版，把页面的 <code>ollama pull ...</code> 命令粘进终端执行 → 3. 觅影 设置 → 本地卡片：地址默认不改，「获取列表」选模型 → 测试连接 → 保存。</p>
-<div class="tip"><b>硬件参考：</b>Apple Silicon 统一内存 16GB 起步（小视觉模型）；Qwen3.6 A3B 建议 24GB 及以上；Intel Mac 直接走路线 B。</div>
-<p><b>路线 B · 小米 MiMo API</b>（速度王者，12 路并发打标）：</p>
-<p>1. 打开 <b>platform.xiaomimimo.com</b>，小米账号登录 → 2. 控制台创建 API Key 并复制保存（官方不定期有免费 Token 激励计划，以官网为准）→ 3. 觅影 设置 → API 卡片：地址 <code>https://api.xiaomimimo.com/v1</code>，粘 Key，模型 <code>mimo-v2.5</code> → 测试连接 → 保存。</p>
-<div class="tip"><b>为什么快：</b>API 模式自动 12 路并发，几千条素材一晚上打完；本地模式逐条来，胜在免费与绝对隐私。随时可切，已打过的不重打。Key 只存本机 <code>app/out/model_settings.json</code>。</div>
-<p>连好模型后，"让 AI 认识素材"的完整流程：空占位 → <b>全选 → 生图</b>（先看得见）→ <b>打标</b>（AI 写标签写描述，队列自动跑）→ 点开任意素材看 AI 描述和标签。<b>生图是为了看得见，打标是为了搜得到、Agent 读得懂</b>（已打过的不重打）：</p>
-<img src="guide/demo_tagging.gif" alt="AI 打标：从生图到描述">
+  <section class="section" id="reference-spec">
+    <div class="section-head"><div class="num">09</div><div><h2>参考图导出：完整保留画面，导出合适副本</h2><p class="muted">适合横向四视图、超大图片和 RAW。只在本机处理，不调用即梦，不消耗生成积分。</p></div></div>
+    <div class="steps">
+      <div class="step"><span>1</span><div><b>打开小窗口：</b>使用桌面参考图导出快捷入口（旧入口名为「AI参考图规格化.app」），或从顶部「工具 → 参考图导出」进入。素材库中选择图片后，也可直接点素材栏「参考图」。</div></div>
+      <div class="step"><span>2</span><div><b>添加来源：</b>在桌面工具窗口中，从桌面 / 访达拖入一张或多张图片，自动预检。浏览器不会暴露真实完整路径，请使用「选择图片」。文件夹批处理可勾选「包含子文件夹」，默认排除文件名带「_AI规格」的生成图。</div></div>
+      <div class="step"><span>3</span><div><b>检查规格：</b>默认长边不超过 4096 px、严格小于 30 MB、宽高比在 0.4–2.5 内；需要补边时使用留余量的目标比例。小图通过补边满足最短边 300 px，不放大主体。高级设置可调整尺寸、体积、比例、JPG 质量与 PNG 输出。</div></div>
+      <div class="step"><span>4</span><div><b>确认位置后导出：</b>默认分别写到每张原图所在文件夹，名称加「_AI规格」，重名自动编号。也可统一指定其他输出文件夹。预检完成后点一次「导出」，单张失败会显示原因，其余图片继续处理。</div></div>
+      <div class="step"><span>5</span><div><b>查看结果：</b>直接查看成功 / 失败及逐张错误，成功项目可「在访达中显示」。平时不生成清单文件；需要留档时，展开「处理详情」点「导出处理清单」，才会生成包含路径、尺寸、补边、大小和结果的 CSV。再次导出更新同一份，不重复增加。</div></div>
+      <div class="step"><span>6</span><div><b>关闭后继续：</b>关闭小窗口不会清除任务记录。只要觅影后台仍在运行，已提交任务会继续；从主页面「任务」打开该任务，再点「打开导出进度与结果」即可恢复该批。工具重新打开时也会尝试恢复最近一批；需要另一批时点「新一批」。</div></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><b>哪些图可以处理</b><p>JPG、PNG、HEIC、TIFF、WebP，以及 ARW、CR3、CR2、NEF、DNG、RAF。RAW 按相机白平衡与默认曲线解码，不加 LUT 或风格处理；缺少对应解码能力时逐文件提示，原图保持不变。</p></div>
+      <div class="card"><b>保留画面与隐私</b><p>原文件只读，不修改、移动或覆盖。不裁剪、不拉伸、不调色，只进行格式转换、等比例高质量缩放和纯色补边。补边可选边缘平均色、白色、黑色；方向会正确归一，默认去除 GPS 等隐私元数据，也可按需要调整开关。</p></div>
+      <div class="card"><b>主体像素自检的边界</b><p>补边后裁回主体，与缩放后的原图逐像素核对。PNG 还会在保存后回读核对；JPG 质量不会低于 92，但编码本身有损，因此 JPG 的主体像素一致检查发生在编码前，不代表保存后的 JPG 逐像素无损。</p></div>
+      <div class="card"><b>预设依据与日期</b><p>2026-10-11 核验的火山方舟参考图要求为宽高各 300–6000 px、宽高比 0.4–2.5、单图严格小于 30 MB。4096 px 是本工具保守值；Seedance 2.5 沿用同一保守预设，未标记为独立核验规则。<a href="https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh" target="_blank" rel="noopener">查看平台来源</a>，以实际平台最新规则为准。</p></div>
+    </div>
+    <div class="tip"><strong>2172 × 724 横向四视图：</strong>比例约为 3:1，会通过上下补边进入预设比例，四个视图完整保留。这里不会生成新人物或改变人物外观；人物参考套装本次只预留接口。</div>
+  </section>
 
-<h2 id="s8">⑧ AI 提的新词：待复核</h2>
-<p><b>先说清楚：这不是 AI 拿不准。</b>AI 已经给每段素材写好完整描述和标签；「待复核」是标签库的<b>准入关</b>——AI 提出的新词（一个大库能提几千个）你点「同意加入」才收录为正式标签，标签库才不会越用越乱。<b>全部拒绝也不影响搜索</b>：AI 描述已进全文搜索，这些词照样能搜到素材；正式标签的价值是侧栏筛选、统一管理、挂参考图。所以没有心理负担：留下你会用的，其余放心拒绝。标签库里可拖拽换类目、拖到另一个标签上合并、看 AI 整理建议。</p>
-<img src="guide/demo_candidates.gif" alt="待复核审核新词">
-<p>手动挂标签：选中素材 → 工具栏「标签」→ 点选 → 确定：</p>
-<img src="guide/demo_tag.gif" alt="手动挂标签">
+  <section class="section" id="reference-search">
+    <div class="section-head"><div><h2>图片找素材：识别一次，继续找</h2><p class="muted">从「工具 → 图片找素材」进入。JPG、PNG、WebP，单张不超过 10 MB。</p></div></div>
+    <div class="steps"><div class="step"><span>1</span><div>拖入或选择一张图片，先看预览；此时还没有调用模型。</div></div><div class="step"><span>2</span><div>点击「识图并查找」后，图片先在本机缩小并移除文件名、路径和 EXIF，再交给当前配置的视觉模型。识别期间不可重复提交。</div></div><div class="step"><span>3</span><div>打开素材详情不会丢失结果；修改关键词后点「重新查找」只检索素材库，不会再次识别图片。启用含义搜索时，关键词可能交给已配置的向量服务。</div></div><div class="step"><span>4</span><div>关闭窗口后已提交任务仍会继续。重新打开会恢复最近一次，主页面「任务」也可打开指定结果。任务记录只保留关键词与结果，不持久保存上传的原图；进程中断后不会自动重调模型。</div></div></div>
+  </section>
 
-<h2 id="s9">⑨ 硬盘又拍了新素材？点「同步」</h2>
-<p>选中那块盘或文件夹，点 <img class="inline" src="guide/ui_btn_sync.png" alt="同步">：新增入库并打标、已打标的不重打、消失的清记录，放心反复点。文件改名 / 移动不丢标签——觅影认内容指纹，扫到新位置自动接管。</p>
+  <section class="section" id="settings">
+    <div class="section-head"><div class="num">10</div><div><h2>设置：让觅影适合你的设备、审美和工作习惯</h2><p class="muted">这里不是每天必须完成的流程；只在需要改变外观、模型、LUT、隐私、导出或备份方式时进入。</p></div></div>
+    <div class="grid2">
+      <div class="card"><b>视图：默认 / 看片</b><p>默认模式把筛选和批量操作放在眼前，适合整理；看片模式放大卡片并隐藏常驻侧栏，适合沉浸比较画面。顶栏可随时切换。</p></div>
+      <div class="card"><b>外观与浏览</b><p>在设置中统一选择配色，主窗口和工具窗口同步跟随；浏览模式、卡片扫视和视频声音分别设置。</p></div>
+      <div class="card"><b>AI 与搜索</b><p>保存多组命名连接，分别为打标、图片找素材、搜索理解、画面文字和语音转写选择模型，并测试实际能力。</p></div>
+      <div class="card"><b>素材与预览</b><p>隐藏目录、LUT 预设、自动 LUT、重复素材、占用统计以及独立的旧封面／临时文件清理。隐藏文件夹不会被搜索或 AI 助手找到。</p></div>
+      <div class="card"><b>备份与安全</b><p>素材库体检、数据库快照、词表导入导出和危险操作。快照保存元数据，不复制图片或视频。</p></div>
+    </div>
+    <div class="tip"><strong>备份建议：</strong>大范围重新打标、导入词表、批量合并标签或升级版本前，先创建并校验一份数据库快照。原盘离线时不要把离线误判为删除。</div>
+    <div class="tip"><strong>文字记录：</strong>在素材详情按需展开「文字记录」，选择画面文字识别或一段语音转写。结果持续保存在觅影数据库中，可以复制全文、段落或导出文字；只有可靠逐句时间码才显示字幕导出与定位播放，不会自动处理整库。</div>
+    <div class="tip"><strong>存储管理：</strong>浏览缩略图默认不落盘；需要离线看图时主动「保存离线小图」。旧封面和临时文件有独立清理入口，任务临时文件正常结束后回收，异常退出残留下次启动检查。清理保留原文件、标签、颜色、备注、星级、项目和用户导出文件。</div>
+  </section>
 
-<h2 id="s10">⑩ LUT：灰片一键还原 <small>RED / 大疆 / 索尼</small></h2>
-<p>满硬盘 log 灰片没法选片？选中素材或整个文件夹 → 工具栏「LUT」→ 选还原预设 → 确认，缩略图批量渲染回正常色彩——<b>只改预览，绝不动原片</b>。设置页开「自动 LUT」后，扫描时自动识别 log 素材直接套好。</p>
-<img src="guide/demo_lut.gif" alt="RED 灰片一键套 LUT 还原">
-<div class="tip"><b>版权说明：</b>发布包不含任何厂商 LUT。请自行到官方渠道免费下载并在 设置 → LUT 预设 导入：DJI 官网（D-Log / D-Log M 还原）、Sony 专业站（S-Log3 还原）、RED 官网（IPP2 LUT 包）——仅用于个人学习与自有素材预览，详见 <code>app/luts/README.md</code>。</div>
-<div class="tip"><b>RED（R3D）用户：</b>预览 R3D 原片需安装 RED 官方 REDCINE-X PRO（含 REDline），请到 RED 官网下载并遵守其许可。不装不影响登记与搜索，只是没有缩略图；觅影不附带 RED 的任何软件组件。</div>
+  <section class="section" id="keys">
+    <div class="section-head"><div class="num">11</div><div><h2>常用快捷键</h2><p class="muted">熟悉后，鼠标负责扫视和拖选，键盘负责浏览、评分与播放。</p></div></div>
+    <div class="grid2">
+      <div class="card"><b>卡片浏览</b><div class="keys"><span><kbd>方向键</kbd> 移动焦点</span><span><kbd>Space</kbd> 快速预览</span><span><kbd>Enter</kbd> 大图</span><span><kbd>I</kbd> 详情</span></div></div>
+      <div class="card"><b>选择操作</b><div class="keys"><span><kbd>X</kbd> 选中 / 取消</span><span><kbd>A</kbd> 全选当前结果</span><span><kbd>Shift</kbd> 范围选择</span><span><kbd>Esc</kbd> 关闭弹层</span></div></div>
+      <div class="card"><b>评分与播放</b><div class="keys"><span><kbd>1–5</kbd> 打星</span><span><kbd>0</kbd> 取消星级</span><span><kbd>,</kbd><kbd>.</kbd> 逐帧</span><span><kbd>←</kbd><kbd>→</kbd> 翻页</span></div></div>
+      <div class="card"><b>顶栏入口</b><div class="keys"><span>YeeHx Logo → 官网</span><span>觅影 · 首页 → 素材库桌面</span><span>版本号 → 关于觅影</span></div></div>
+    </div>
+  </section>
 
-<h2 id="s11">⑪ 接入 AI 助手 <small>进阶，但值得</small></h2>
-<p>觅影自带 MCP 接口，接进任何支持 MCP 的 AI 助手后，直接对 AI 说：「帮我找五段金色长江的航拍，先发截图我看看」→「第 2、4 段可以，原片发我」。搜索、预览、原片、导出底图全自动——这是摄影师 AI 工作流里筛选真实素材的那一环。接入方法见 <code>app/Hermes接入觅影.md</code>。</p>
+  <section class="section" id="faq">
+    <div class="section-head"><div class="num">12</div><div><h2>第一次使用最容易困惑的问题</h2><p class="muted">每个问题先给直接答案，再解释原因和正确做法。</p></div></div>
+    <h3>什么样的人最适合使用觅影？</h3>
+    <p><strong>如果你已经记不住“以前拍过什么、放在哪块硬盘”，觅影就开始有价值了。</strong>它适合拥有大量原创图片和视频的摄影师、摄像师、剪辑师及小型内容团队，尤其适合多年素材分散在多块硬盘、灰片与直出混放、同一批镜头会被不同项目反复使用的情况。如果只有几十条临时素材，直接用 Finder 往往更简单。</p>
+    <h3>卡片已经能直接预览原片，为什么还要快扫？</h3>
+    <p><strong>因为“能预览”不等于“能从整块盘里搜到”。</strong>预览的前提是你已经知道文件在哪；快扫则适合你面对一块装有大量文件夹和素材的硬盘，却不知道目标镜头藏在哪里的时候。</p>
+    <p>快扫会遍历这块盘里所有含素材的文件夹，登记全部素材和路径关系，并从每个文件夹挑少量代表素材进行 AI 分析。只保存描述和标签结果，临时画面用完清理。它不会花时间把整盘每一条素材都精细分析，而是先用较小的时间和 API 成本，建立一张覆盖全盘的“搜索地图”。</p>
+    <p>例如你搜索“武当山云海”，快扫结果可能先命中某个文件夹里的代表镜头，让你马上进入那个文件夹继续挑选。如果这个文件夹以后经常使用，再对它执行「打标」，其中每条素材都会得到独立描述和标签，搜索会更准确。</p>
+    <p><strong>所以：少量素材可以不快扫，直接打标；多年历史大盘建议先快扫，再只精细打标常用文件夹。</strong></p>
+    <h3>归档时哪些文件必须一起保留？</h3>
+    <p><strong>最稳妥的方法只有一句话：整张存储卡原样复制，不要只挑看得见的照片和视频。</strong>旁边的 XML、SRT、RMD、代理文件和相机目录结构，可能记录机型、Log、GPS、时间和曝光信息，也可能是厂商软件或 Final Cut 正确识别素材所必需的。</p>
+    <ul>
+      <li><strong>Sony：</strong>保留 <code>DCIM</code> 和完整 <code>M4ROOT</code>。</li>
+      <li><strong>Nikon：</strong>保留 NEF、MOV/MP4；拍 N‑RAW 时同时保留 NEV、同名代理和原目录。</li>
+      <li><strong>Panasonic：</strong>保留完整 <code>PRIVATE</code>、<code>PANA_GRP</code> 或 P2 <code>CONTENTS</code>。</li>
+      <li><strong>Canon：</strong>保留 <code>DCIM</code>、<code>XFVC</code> 或完整 CRM 目录。</li>
+      <li><strong>DJI：</strong>保留原视频和同目录、同名的 SRT。</li>
+      <li><strong>RED：</strong>保留完整 RDC 文件夹、全部 R3D 分段和 RMD。</li>
+    </ul>
+    <p>不要用转码文件代替母版，也不要在归档前拆散或改名相机生成的目录。</p>
+    <h3>为什么 RED R3D 登记了，却不能预览？</h3>
+    <p><strong>通常是电脑还没有安装 RED 官方解码组件。</strong>浏览器不能直接播放 R3D，觅影也不能随软件分发 RED 的专有组件。请从 RED 官网安装免费的 REDCINE-X PRO，其中包含觅影读取 R3D 所需的 REDline。</p>
+    <p>没有安装时，觅影仍可登记 R3D 的路径和文件信息，但不能抽取画面或交给 AI 识别。安装后重新打开预览即可尝试读取，无需先打标；如果仍失败，查看具体解码提示。</p>
+    <h3>使用云端 AI 时，上传什么、上传到哪里？</h3>
+    <p><strong>内容只会发送到你自己在设置选择的 API 服务商，不会发送给玩椰或 YEEHX。</strong>云端打标需要让视觉模型看到画面，因此会发送少量代表帧，以及帮助理解画面的文件名、必要路径线索、相机信息和标签词表；不会上传整段视频。</p>
+    <p>如果改用本地 Ollama，代表帧和文字都只在这台电脑上处理，代价是速度通常更慢、对电脑性能要求更高。含义相似搜索建立索引时只处理文件名、路径、标签、描述和备注等文字，不发送图片或原片。</p>
+    <h3>觅影会不会修改原片？硬盘拔掉后记录会丢吗？</h3>
+    <p><strong>不会修改原片，拔掉硬盘也不会丢失整理记录。</strong>觅影只读取原始媒体；标签、描述、星级、备注、项目已选清单和设置保存在觅影自己的资料库中。离线时仅有主动保存过的小图可供查看；临时浏览画面不会长期留存。硬盘重新接回并挂载到原来的位置后，就能继续使用。大范围重新打标或升级前，建议在“备份与安全”中创建一次数据库快照。</p>
+    <h3>项目导入 Final Cut 后，标签和备注在哪里？</h3>
+    <p><strong>导入后，标签在 Keywords，说明和备注在 Notes。</strong>“送到 Final Cut”会生成素材导入文件并请求打开应用；确认导入后继续引用原盘媒体，并保留支持的范围、标签与备注，不自动创建时间线。</p>
+    <p>如果导出时开启“5 星设为 Favorite”，五星素材会在 Final Cut 浏览器里得到绿色的 Favorite 标记。之后选择 Favorites 过滤器，就能只看这些优先镜头。这个标记只是帮助你继续选片，不会自动把素材放进时间线，也不会把项目备注写回原媒体。</p>
+    <h3>谁是玩椰，为什么做觅影并开放源代码？</h3>
+    <p><strong>玩椰是一名来自武汉的 AI 导演和内容创作者。</strong>觅影最初不是为了做一个通用播放器，而是为了解决一个亲身遇到的问题：多年拍摄后硬盘越来越大，明明记得拍过某个镜头，真正剪片时却怎么也找不到。</p>
+    <p>因此觅影的核心是先让 AI 理解素材，再让创作者和 Agent 都能按语言调用。项目采用 AGPL-3.0 开放源代码，任何人都可以本地运行、查看数据怎样处理，并根据自己的工作流继续改造。如果觅影对你有帮助，关注玩椰、提出反馈或参与改进，就是对项目最直接的支持。</p>
+  </section>
 
-<h2 id="faq">常见问题</h2>
-<p><b>双击启动没反应 / 无法打开</b> —— 右键 → 打开 → 打开（见①）；再不行看 <code>app/out/app.log</code> 最后几行，通常最后一行就写着原因。</p>
-<p><b>顶上黄条"还没连上 AI 模型"</b> —— 不影响使用；要 AI 打标就照⑦连模型，不想看点「不再提示」。</p>
-<p><b>搜不到某段素材</b> —— 确认那块盘扫过 → 换左侧标签筛选 → 还没打标就选中它点「打标」。</p>
-<p><b>硬盘显示离线</b> —— 盘没插，插上即恢复；离线期间记录绝不会被误删。</p>
-<p><b>R3D 素材没有缩略图</b> —— 需安装 RED 官方 REDCINE-X PRO（含 REDline），装好后选中点「生图」。</p>
-<p><b>灰片套了 LUT 还是灰的</b> —— 检查官方 .cube 是否已导入（设置 → LUT 预设）；缺文件时觅影不造假色，宁可保持灰片。</p>
-<p><b>几十张连号照片只显示一条素材</b> —— 延时序列折叠：同前缀连号图 ≥ 30 张自动合并为一条「延时」素材（取中间帧做封面）；阈值在 <code>app/config.yaml</code> 的 <code>timelapse_min_frames</code>。</p>
-<p><b>手机上能用吗</b> —— 能：设置 → 手机/局域网访问，开启后用带口令地址在手机浏览器打开（同一 WiFi）。</p>
-
-<div class="footer">
-<div style="font-size:16px;font-weight:700">觅影 · 玩椰 YEEHX 出品</div>
-<div class="muted" style="font-size:13px;margin-top:4px">为自己写的工具，开源分享给需要的人——AI 时代应该知识平权。<br>觉得好用，任一平台点个关注就是最好的支持。</div>
-<div style="margin-top:10px">
-<a class="btn" href="https://v.douyin.com/vcq9jo-kBZ0" target="_blank">抖音</a>
-<a class="btn" href="https://space.bilibili.com/371127301" target="_blank">B站</a>
-<a class="btn" href="https://www.xiaohongshu.com/user/profile/5c2cfc150000000005027f1d" target="_blank">小红书</a>
-<a class="btn" href="https://weibo.com/u/7854994467" target="_blank">微博</a>
-<a class="btn" href="https://www.yeehx.com" target="_blank">官网 yeehx.com</a>
-</div>
-<div class="muted" style="font-size:12px;margin-top:8px">视频号 / 公众号：微信搜「玩椰」 · 合作 hi@yeehx.com</div>
-</div>
-
-</div>
-</body>
-</html>
+  <footer class="footer-brand">
+    <img class="avatar" src="/web/brand/yeehx-avatar.jpg" alt="玩椰">
+    <div><b>觅影 · 玩椰 YEEHX 出品</b><div class="muted">让 AI 看懂镜头，让人和 Agent 都能调用；原片只读，整理可恢复。</div>
+      <div class="links"><a href="https://www.yeehx.com" target="_blank">官网</a><a href="https://github.com/YEEHX/yeehx-mi" target="_blank">开源代码</a><a href="https://space.bilibili.com/371127301" target="_blank">B站</a><a href="https://v.douyin.com/vcq9jo-kBZ0" target="_blank">抖音</a><a href="https://www.xiaohongshu.com/user/profile/5c2cfc150000000005027f1d" target="_blank">小红书</a></div>
+    </div>
+    <img class="signature" src="/web/brand/yeehx-signature.png" alt="YeehX 签名">
+  </footer>
+</main>
+<script>
+const guideVideos=[...document.querySelectorAll('.demo video')];
+if('IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion: reduce)').matches){
+ const io=new IntersectionObserver(entries=>entries.forEach(entry=>{
+   const v=entry.target;
+   if(entry.intersectionRatio>=.55) {if(!v.dataset.started){v.dataset.started='1';v.play().catch(()=>{});}}
+   else if(!entry.isIntersecting){v.pause();delete v.dataset.started;}
+ }),{threshold:[0,.55]});
+ guideVideos.forEach(v=>io.observe(v));
+}
+</script></body></html>

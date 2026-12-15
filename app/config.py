@@ -4,13 +4,82 @@
 """
 from __future__ import annotations
 import json
+import math
 import os
 import re
+import secrets
+import threading
 from pathlib import Path
 
 import yaml
 
 APP_DIR = Path(__file__).resolve().parent
+
+_MODEL_SETTING_KEYS = {
+    "provider",
+    "local_base_url",
+    "local_api_key",
+    "local_model",
+    "api_base_url",
+    "api_key",
+    "api_model",
+    "embedding_base_url",
+    "embedding_provider",
+    "embedding_api_key",
+    "embedding_model",
+    "embedding_follow_vision",
+    "embedding_timeout",
+    "transcription_model",
+    "timeout",
+    "temperature",
+    "connections",
+    "model_routes",
+}
+_SETTINGS_LOCK = threading.RLock()
+
+
+def mask_secret(value: str) -> str:
+    """返回适合界面展示的密钥提示，不泄露可直接使用的完整值。"""
+    value = str(value or "")
+    if not value:
+        return ""
+    if len(value) < 10:
+        return "•" * min(len(value), 8)
+    return f"{value[:3]}…{value[-4:]}"
+
+
+def _harden_private_file(path: Path) -> None:
+    """把已有配置收紧为仅当前用户可读写；Windows 上 chmod 为尽力而为。"""
+    try:
+        if path.exists():
+            path.chmod(0o600)
+    except OSError:
+        # 配置仍应可用；调用方可在界面/日志里另行提示文件系统不支持权限位。
+        pass
+
+
+def _write_private_json(path: Path, payload: dict) -> None:
+    """以 0600 原子写 JSON，避免半写文件和新建时短暂暴露密钥。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = None
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = None
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        _harden_private_file(path)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 class Config:
@@ -29,6 +98,15 @@ class Config:
         self.api_base_url = v.get("api_base_url", "https://api.openai.com/v1").rstrip("/")
         self.remote_api_key = v.get("remote_api_key", "" if self.provider != "api" else v.get("api_key", ""))
         self.api_model = v.get("api_model", "")
+        self.embedding_base_url = str(v.get("embedding_base_url") or "").rstrip("/")
+        self.embedding_provider = str(v.get("embedding_provider") or "auto").strip().lower()
+        if self.embedding_provider not in {"auto", "local", "api"}:
+            self.embedding_provider = "auto"
+        self.embedding_api_key = str(v.get("embedding_api_key") or "")
+        self.embedding_model = str(v.get("embedding_model") or "").strip()
+        self.embedding_follow_vision = bool(v.get("embedding_follow_vision", False))
+        self.embedding_timeout = float(v.get("embedding_timeout", 30))
+        self.transcription_model = str(v.get("transcription_model") or "").strip()
         self.base_url = self.local_base_url
         self.api_key = self.local_api_key
         self.model = self.local_model
@@ -79,7 +157,9 @@ class Config:
         self.luts_user_path = self.out_dir / "luts_user.json"   # 用户现场导入的 .cube 预设
         self.app_settings_path = self.out_dir / "app_settings.json"
 
-        self.auto_lut = True   # 自动 LUT 预览（R3D/索尼 log 容器级识别）
+        self.auto_lut = True   # 自动 LUT 预览（DJI SRT / R3D / Sony 可信字段）
+        self.connections = []
+        self.model_routes = {}
         self.apply_model_settings()
         self.apply_app_settings()
 
@@ -88,12 +168,31 @@ class Config:
             settings = {}
             try:
                 if self.app_settings_path.exists():
+                    _harden_private_file(self.app_settings_path)
                     settings = json.loads(self.app_settings_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 settings = {}
         self.auto_lut = bool(settings.get("auto_lut", True))
+        self.settings_revision = int(settings.get("settings_revision", 0))
+        # 素材卡片原片扫视：鼠标停留后按横向位置直接 seek 原片，不生成代理或逐帧缓存。
+        self.card_scrub_enabled = bool(settings.get("card_scrub_enabled", True))
+        # 大图视频声音与启动欢迎均由服务端持久化，避免 pywebview / 浏览器各自的
+        # localStorage 状态互相打架。第一次打开仍有正式三步向导，普通欢迎卡默认关闭。
+        self.lightbox_sound_enabled = bool(settings.get("lightbox_sound_enabled", True))
+        self.startup_welcome_enabled = bool(settings.get("startup_welcome_enabled", False))
+        # “含义相似搜索”为普通/AI 两种输入模式补充近义文字的召回与排序。
+        self.semantic_search_enabled = bool(settings.get("semantic_search_enabled", False))
+        # 浏览模式只保留默认网格与沉浸看片；配色完全独立，可在两种模式间共用。
+        ui_layout = str(settings.get("ui_layout") or "desk").strip().lower()
+        self.ui_layout = ui_layout if ui_layout in {"desk", "cinema"} else "desk"
+        ui_theme = str(settings.get("ui_theme") or "").strip().lower()
+        if not ui_theme:  # 从上一版黑夜/白天设置平滑迁移。
+            ui_theme = "cloud" if str(settings.get("ui_mode") or "").lower() == "light" else "noir"
+        self.ui_theme = ui_theme if ui_theme in {"noir", "ocean", "violet", "forest", "cloud"} else "noir"
         # 局域网访问（同 WiFi 手机等）：默认关；访问口令首次开启时生成，泄露可在设置页更换
         self.lan_access = bool(settings.get("lan_access", False))
+        # 局域网默认完全只读；用户可单独允许“打星”，其他管理写操作仍由中间件拒绝。
+        self.lan_write_access = bool(settings.get("lan_write_access", False))
         self.lan_token = str(settings.get("lan_token") or "")
         # 首跑向导完成标记（服务端记，换浏览器不重弹；老库升级由 /api/setup/status 自动补）
         self.setup_done = bool(settings.get("setup_done", False))
@@ -104,30 +203,63 @@ class Config:
         # 升级搬家的来源目录（清理旧版本用；清理完成后置空）
         self.last_migrated_from = str(settings.get("last_migrated_from") or "")
 
-    def save_app_settings(self, settings: dict):
+    def save_app_settings(self, settings: dict, *, expected_revision=None):
+        with _SETTINGS_LOCK:
+            if expected_revision is not None and int(expected_revision) != self.settings_revision:
+                raise ValueError('其他窗口已更新设置，请核对当前配色后重试')
+            return self._save_app_settings(settings)
+
+    def _save_app_settings(self, settings: dict):
         # ⚠ cur 是全量基底：新增持久字段必须加进来，否则任何一次 save 都会把它抹掉
-        cur = {"auto_lut": self.auto_lut, "lan_access": self.lan_access, "lan_token": self.lan_token,
+        cur = {"settings_revision": self.settings_revision + 1,
+               "auto_lut": self.auto_lut, "card_scrub_enabled": self.card_scrub_enabled,
+               "lightbox_sound_enabled": self.lightbox_sound_enabled,
+               "startup_welcome_enabled": self.startup_welcome_enabled,
+               "semantic_search_enabled": self.semantic_search_enabled,
+               "ui_layout": self.ui_layout, "ui_theme": self.ui_theme,
+               "lan_access": self.lan_access,
+               "lan_write_access": self.lan_write_access, "lan_token": self.lan_token,
                "setup_done": self.setup_done, "update_check": self.update_check,
                "window_mode": self.window_mode,
                "last_migrated_from": self.last_migrated_from or None}
         cur.update(settings or {})
-        self.out_dir.mkdir(parents=True, exist_ok=True)
-        self.app_settings_path.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_private_json(self.app_settings_path, cur)
         self.apply_app_settings(cur)
 
     # ── 并发：按当前 provider 给 AI 队列线程数 ──
     def ai_workers(self) -> int:
         return self.workers_ai_api if self.provider == "api" else self.workers_ai_local
 
-    def model_settings(self) -> dict:
+    def model_settings(self, *, redact_secrets: bool = False) -> dict:
+        """返回模型配置；API 响应应传 ``redact_secrets=True``。"""
+        api_key = self.remote_api_key
+        local_api_key = self.local_api_key
+        embedding_api_key = self.embedding_api_key
+        if redact_secrets:
+            api_key = ""
+            local_api_key = ""
+            embedding_api_key = ""
         return {
             "provider": self.provider,
             "local_base_url": self.local_base_url,
-            "local_api_key": self.local_api_key,
+            "local_api_key": local_api_key,
             "local_model": self.local_model,
             "api_base_url": self.api_base_url,
-            "api_key": self.remote_api_key,
+            "api_key": api_key,
+            "api_key_configured": bool(self.remote_api_key),
+            "api_key_hint": mask_secret(self.remote_api_key),
+            "local_api_key_configured": bool(self.local_api_key),
+            "local_api_key_hint": mask_secret(self.local_api_key),
             "api_model": self.api_model,
+            "embedding_base_url": self.embedding_base_url,
+            "embedding_provider": self.embedding_provider,
+            "embedding_api_key": embedding_api_key,
+            "embedding_api_key_configured": bool(self.embedding_api_key),
+            "embedding_api_key_hint": mask_secret(self.embedding_api_key),
+            "embedding_model": self.embedding_model,
+            "embedding_follow_vision": self.embedding_follow_vision,
+            "embedding_timeout": self.embedding_timeout,
+            "transcription_model": self.transcription_model,
             "active_base_url": self.base_url,
             "active_model": self.model,
             "timeout": self.timeout,
@@ -140,17 +272,45 @@ class Config:
             settings = {}
             try:
                 if self.model_settings_path.exists():
+                    _harden_private_file(self.model_settings_path)
                     settings = json.loads(self.model_settings_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 settings = {}
+        if "connections" in settings:
+            self.connections = settings["connections"] or []
+        if "model_routes" in settings:
+            self.model_routes = settings["model_routes"] or {}
+        if "timeout" in settings:
+            self.timeout = max(5, min(int(settings["timeout"]), 1800))
+        if "temperature" in settings:
+            self.temperature = max(0, min(float(settings["temperature"]), 2))
         provider = (settings.get("provider") or self.provider or "local").strip().lower()
         self.provider = "api" if provider == "api" else "local"
         self.local_base_url = (settings.get("local_base_url") or self.local_base_url).rstrip("/")
-        self.local_api_key = settings.get("local_api_key", self.local_api_key) or "ollama"
+        if "local_api_key" in settings:
+            self.local_api_key = str(settings.get("local_api_key") or "")
         self.local_model = settings.get("local_model") or self.local_model
         self.api_base_url = (settings.get("api_base_url") or self.api_base_url).rstrip("/")
         self.remote_api_key = settings.get("api_key", self.remote_api_key) or ""
         self.api_model = settings.get("api_model") or self.api_model
+        if "transcription_model" in settings:
+            self.transcription_model = str(settings.get("transcription_model") or "").strip()[:200]
+        if "embedding_base_url" in settings:
+            self.embedding_base_url = str(settings.get("embedding_base_url") or "").strip().rstrip("/")
+        if "embedding_provider" in settings:
+            provider = str(settings.get("embedding_provider") or "auto").strip().lower()
+            self.embedding_provider = provider if provider in {"auto", "local", "api"} else "auto"
+        if "embedding_api_key" in settings:
+            self.embedding_api_key = str(settings.get("embedding_api_key") or "")
+        if "embedding_model" in settings:
+            self.embedding_model = str(settings.get("embedding_model") or "").strip()
+        if "embedding_follow_vision" in settings:
+            self.embedding_follow_vision = bool(settings.get("embedding_follow_vision"))
+        if "embedding_timeout" in settings:
+            try:
+                self.embedding_timeout = max(1.0, min(float(settings["embedding_timeout"]), 300.0))
+            except (TypeError, ValueError):
+                pass
         if self.provider == "api":
             self.base_url = self.api_base_url
             self.api_key = self.remote_api_key
@@ -161,11 +321,67 @@ class Config:
             self.model = self.local_model
 
     def save_model_settings(self, settings: dict):
-        self.out_dir.mkdir(parents=True, exist_ok=True)
-        self.model_settings_path.write_text(
-            json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        self.apply_model_settings(settings)
+        with _SETTINGS_LOCK:
+            return self._save_model_settings(settings)
+
+    def _save_model_settings(self, settings: dict):
+        """保存模型配置；脱敏 GET 原样 POST 时不会意外清空已有密钥。
+
+        缺省或空白的 ``api_key`` / ``local_api_key`` 默认沿用内存中的旧值。确实要
+        清空时，调用方必须显式传 ``clear_api_key=true`` 或
+        ``clear_local_api_key=true``。界面展示用的 hint/configured 字段不会落盘。
+        """
+        incoming = dict(settings or {})
+        persisted = {
+            "provider": self.provider,
+            "local_base_url": self.local_base_url,
+            "local_api_key": self.local_api_key,
+            "local_model": self.local_model,
+            "api_base_url": self.api_base_url,
+            "api_key": self.remote_api_key,
+            "api_model": self.api_model,
+            "embedding_base_url": self.embedding_base_url,
+            "embedding_provider": self.embedding_provider,
+            "embedding_api_key": self.embedding_api_key,
+            "embedding_model": self.embedding_model,
+            "embedding_follow_vision": self.embedding_follow_vision,
+            "embedding_timeout": self.embedding_timeout,
+            "transcription_model": self.transcription_model,
+            "connections": self.connections,
+            "model_routes": self.model_routes,
+            "timeout": self.timeout,
+            "temperature": self.temperature,
+        }
+        persisted.update({k: incoming[k] for k in _MODEL_SETTING_KEYS if k in incoming})
+
+        if incoming.get("clear_api_key"):
+            persisted["api_key"] = ""
+        elif not str(incoming.get("api_key") or "").strip():
+            persisted["api_key"] = self.remote_api_key
+
+        if incoming.get("clear_local_api_key"):
+            persisted["local_api_key"] = ""
+        elif not str(incoming.get("local_api_key") or "").strip():
+            persisted["local_api_key"] = self.local_api_key
+
+        if incoming.get("clear_embedding_api_key"):
+            persisted["embedding_api_key"] = ""
+        elif not str(incoming.get("embedding_api_key") or "").strip():
+            persisted["embedding_api_key"] = self.embedding_api_key
+
+        # Validate before publishing: a malformed numeric field must not leave a
+        # settings file that prevents the next application restart.
+        try:
+            timeout = float(persisted["timeout"])
+            temperature = float(persisted["temperature"])
+            if not math.isfinite(timeout) or not math.isfinite(temperature):
+                raise ValueError()
+            persisted["timeout"] = max(5, min(int(timeout), 1800))
+            persisted["temperature"] = max(0.0, min(temperature, 2.0))
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("等待时间和温度必须是有效数字") from None
+        _write_private_json(self.model_settings_path, persisted)
+        self.apply_model_settings(persisted)
 
     # ── LUT 路径：先查内置 luts dict，再查用户导入的 luts_user.json ──
     def lut_path(self, profile: str) -> Path | None:

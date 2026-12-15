@@ -1,0 +1,5 @@
+# 固定的直接开发依赖；requirements-dev.lock.txt 是可直接安装的完整哈希锁。
+-r requirements-runtime.txt
+pytest==8.4.2
+pytest-cov==7.0.0
+ruff==0.12.12

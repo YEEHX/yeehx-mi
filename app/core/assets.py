@@ -10,10 +10,46 @@ def upsert(volume_id: str, folder_id: str, rel_path: str, name: str, kind: str,
     aid = mk_aid(volume_id, rel_path)
 
     def _w(conn):
-        row = conn.execute("SELECT facts_json FROM assets WHERE asset_id=?", (aid,)).fetchone()
+        row = conn.execute("SELECT * FROM assets WHERE asset_id=?", (aid,)).fetchone()
         t = db.now()
         if row:
             nf = db.jloads(row["facts_json"], {}) or {}
+            old_ns = nf.get("source_mtime_ns")
+            new_ns = (facts or {}).get("source_mtime_ns")
+            changed = (
+                row["size"] != size
+                or (old_ns != new_ns if old_ns is not None and new_ns is not None else row["mtime"] != mtime)
+                or bool(content_id and row["content_id"] and content_id != row["content_id"])
+            )
+            # A timestamp-only touch with two complete matching digests is harmless.
+            old_full, new_full = nf.get("content_sha256"), (facts or {}).get("content_sha256")
+            if old_full and old_full == new_full and row["size"] == size:
+                changed = False
+            if changed:
+                for key in ("content_sha256", "color", "duration", "fps", "width", "height",
+                            "codec", "rotation", "rep_ts", "preview_ts", "auto_lut", "ai_provenance",
+                            "capture_metadata"):
+                    nf.pop(key, None)
+                nf["source_changed_at"] = t
+                if row["locked"]:
+                    # Locked annotations are human decisions: keep them visible, but
+                    # record that they refer to a prior source version for review.
+                    nf["locked_source_changed"] = True
+                else:
+                    from app.scan.tagging import AI_MANAGED_SOURCES
+                    qs = ",".join("?" * len(AI_MANAGED_SOURCES))
+                    conn.execute(
+                        f"DELETE FROM asset_tags WHERE asset_id=? AND source IN ({qs})",
+                        [aid, *sorted(AI_MANAGED_SOURCES)],
+                    )
+                    conn.execute(
+                        "UPDATE assets SET desc_ai=CASE WHEN desc_locked=1 THEN desc_ai ELSE '' END,"
+                        "status=CASE WHEN status='ignored' THEN status ELSE 'pending' END WHERE asset_id=?",
+                        (aid,),
+                    )
+                nf["preview_stale"] = True  # Keep the last usable picture until its replacement is verified.
+                from app.core import semantic
+                semantic.mark_dirty([aid], reason="source_content_changed", conn=conn)
             if facts:
                 nf.update(facts)
             # content_id 传空串表示"这次没算"，保留旧值；算了才覆盖
@@ -23,6 +59,9 @@ def upsert(volume_id: str, folder_id: str, rel_path: str, name: str, kind: str,
                 "WHERE asset_id=?",
                 (folder_id, name, kind, size, mtime, content_id or "", db.jdumps(nf), t, aid),
             )
+            if changed and not content_id:
+                conn.execute("UPDATE assets SET content_id='' WHERE asset_id=?", (aid,))
+            return changed
         else:
             conn.execute(
                 "INSERT INTO assets(asset_id,volume_id,folder_id,rel_path,name,kind,size,mtime,content_id,"
@@ -31,7 +70,10 @@ def upsert(volume_id: str, folder_id: str, rel_path: str, name: str, kind: str,
                 (aid, volume_id, folder_id, rel_path, name, kind, size, mtime, content_id or "",
                  db.jdumps(facts or {}), "pending", t, t),
             )
-    db.write(_w)
+    changed = db.write(_w)
+    if changed:
+        from app.core import inheritance
+        inheritance.recompute(aid)
     return aid
 
 
@@ -79,6 +121,22 @@ def rehome(old_id: str, *, volume_id: str, folder_id: str, rel_path: str, name: 
         for table in ("asset_tags", "asset_tag_excludes", "asset_effective"):
             conn.execute(f"UPDATE OR IGNORE {table} SET asset_id=? WHERE asset_id=?", (new_id_, old_id))
             conn.execute(f"DELETE FROM {table} WHERE asset_id=?", (old_id,))
+        # 新子系统的表可能尚未初始化，也可能来自比本版本新的库；只在表存在时迁移。
+        # project_items 的失效引用清理策略由项目模块负责，这里只处理素材改名/搬家时的主键接管。
+        optional = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('project_items','asset_embeddings','asset_embedding_dirty','asset_semantic_state','asset_clips','project_asset_sources','project_selection_order')"
+        ).fetchall()}
+        for table in ("project_items", "asset_embeddings", "asset_embedding_dirty", "asset_semantic_state", "asset_clips", "project_asset_sources"):
+            if table in optional:
+                conn.execute(f"UPDATE OR IGNORE {table} SET asset_id=? WHERE asset_id=?", (new_id_, old_id))
+                conn.execute(f"DELETE FROM {table} WHERE asset_id=?", (old_id,))
+        if "project_selection_order" in optional:
+            conn.execute("UPDATE OR IGNORE project_selection_order SET selection_id=? WHERE selection_id=?", ('asset:' + new_id_, 'asset:' + old_id))
+            conn.execute("DELETE FROM project_selection_order WHERE selection_id=?", ('asset:' + old_id,))
+        if "asset_embeddings" in optional:
+            from app.core import semantic
+            semantic.mark_dirty([new_id_], reason="path_changed", conn=conn)
         db.fts_delete(conn, old_id)   # FTS 由调用方 recompute 重建
 
     db.write(_w)
@@ -117,29 +175,85 @@ def in_folder(folder_id: str) -> list[dict]:
     return [_row(r) for r in rows]
 
 
+_HUMAN_SOURCE_RANK = {"ai_reviewed_alias": 1, "ai_reviewed": 2, "manual": 3}
+
+
 def add_own(asset_id: str, tag_id: str, source: str = "manual"):
+    """添加素材自有标签。
+
+    用户手动确认一个已由 AI 添加的标签时，必须把 source 升级成人工来源；否则下一次
+    AI 对账会把它误认为旧 AI 结果删除。反方向永不发生：AI 不能覆盖 manual/已复核来源。
+    """
     def _w(conn):
         t = db.now()
-        conn.execute(
-            "INSERT OR IGNORE INTO asset_tags(asset_id,tag_id,source,created_at) VALUES (?,?,?,?)",
-            (asset_id, tag_id, source, t),
-        )
-        conn.execute("DELETE FROM asset_tag_excludes WHERE asset_id=? AND tag_id=?", (asset_id, tag_id))
+        human = source in _HUMAN_SOURCE_RANK
+        effective_before = conn.execute(
+            "SELECT 1 FROM asset_effective WHERE asset_id=? AND field='tag' AND value=?",
+            (asset_id, tag_id),
+        ).fetchone() is not None
+        semantic_changed = False
+        excluded = conn.execute(
+            "SELECT 1 FROM asset_tag_excludes WHERE asset_id=? AND tag_id=?", (asset_id, tag_id)
+        ).fetchone()
+        # “排除”是用户的显式否定。自动流程不能通过重新命中同一标签把它撤销；
+        # 只有人工重新添加才代表用户改变了主意。
+        if excluded and not human:
+            return
+        row = conn.execute(
+            "SELECT source FROM asset_tags WHERE asset_id=? AND tag_id=?", (asset_id, tag_id)
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT INTO asset_tags(asset_id,tag_id,source,created_at) VALUES (?,?,?,?)",
+                (asset_id, tag_id, source, t),
+            )
+            semantic_changed = not effective_before
+        else:
+            old_source = str(row["source"] or "")
+            if _HUMAN_SOURCE_RANK.get(source, 0) > _HUMAN_SOURCE_RANK.get(old_source, 0):
+                conn.execute(
+                    "UPDATE asset_tags SET source=?, created_at=? WHERE asset_id=? AND tag_id=?",
+                    (source, t, asset_id, tag_id),
+                )
+        if human:
+            removed_exclusion = conn.execute(
+                "DELETE FROM asset_tag_excludes WHERE asset_id=? AND tag_id=?", (asset_id, tag_id)
+            ).rowcount
+            semantic_changed = semantic_changed or bool(removed_exclusion and not effective_before)
+        if semantic_changed:
+            from app.core import semantic
+            semantic.mark_dirty([asset_id], reason="tag_changed", conn=conn)
     db.write(_w)
 
 
 def remove_own(asset_id: str, tag_id: str):
-    db.write(lambda conn: conn.execute("DELETE FROM asset_tags WHERE asset_id=? AND tag_id=?", (asset_id, tag_id)))
+    def _w(conn):
+        changed = conn.execute(
+            "DELETE FROM asset_tags WHERE asset_id=? AND tag_id=?", (asset_id, tag_id)
+        ).rowcount
+        if changed:
+            from app.core import semantic
+            semantic.mark_dirty([asset_id], reason="tag_changed", conn=conn)
+    db.write(_w)
 
 
 def exclude(asset_id: str, tag_id: str):
     def _w(conn):
         t = db.now()
-        conn.execute("DELETE FROM asset_tags WHERE asset_id=? AND tag_id=?", (asset_id, tag_id))
+        effective_before = conn.execute(
+            "SELECT 1 FROM asset_effective WHERE asset_id=? AND field='tag' AND value=?",
+            (asset_id, tag_id),
+        ).fetchone() is not None
+        removed_own = conn.execute(
+            "DELETE FROM asset_tags WHERE asset_id=? AND tag_id=?", (asset_id, tag_id)
+        ).rowcount
         conn.execute(
             "INSERT OR IGNORE INTO asset_tag_excludes(asset_id,tag_id,created_at) VALUES (?,?,?)",
             (asset_id, tag_id, t),
         )
+        if removed_own or effective_before:
+            from app.core import semantic
+            semantic.mark_dirty([asset_id], reason="tag_changed", conn=conn)
     db.write(_w)
 
 
@@ -148,14 +262,8 @@ def set_lut(asset_id: str, lut: str | None):
 
 
 def set_facts(asset_id: str, patch: dict):
-    a = get(asset_id)
-    if not a:
-        return
-    facts = dict(a["facts"]); facts.update(patch)
-    db.write(lambda conn: conn.execute(
-        "UPDATE assets SET facts_json=?, updated_at=? WHERE asset_id=?",
-        (db.jdumps(facts), db.now(), asset_id),
-    ))
+    """原子合并 facts，避免封面、元数据和 AI 队列互相覆盖彼此刚写入的键。"""
+    merge_facts(asset_id, patch)
 
 
 def set_fields(asset_id: str, **fields):
@@ -168,7 +276,19 @@ def set_fields(asset_id: str, **fields):
     if not cols:
         return
     cols.append("updated_at=?"); args.append(db.now()); args.append(asset_id)
-    db.write(lambda conn: conn.execute(f"UPDATE assets SET {', '.join(cols)} WHERE asset_id=?", args))
+    def _w(conn):
+        semantic_changed = False
+        semantic_keys = [key for key in ("desc_ai", "note") if key in fields]
+        if semantic_keys:
+            row = conn.execute(
+                f"SELECT {','.join(semantic_keys)} FROM assets WHERE asset_id=?", (asset_id,)
+            ).fetchone()
+            semantic_changed = bool(row and any(row[key] != fields[key] for key in semantic_keys))
+        conn.execute(f"UPDATE assets SET {', '.join(cols)} WHERE asset_id=?", args)
+        if semantic_changed:
+            from app.core import semantic
+            semantic.mark_dirty([asset_id], reason="description_changed", conn=conn)
+    db.write(_w)
 
 
 def set_description(asset_id: str, *, desc_ai: str | None = None, note: str | None = None, manual: bool = False):
@@ -192,6 +312,17 @@ def delete(asset_id: str):
         conn.execute("DELETE FROM asset_tags WHERE asset_id=?", (asset_id,))
         conn.execute("DELETE FROM asset_tag_excludes WHERE asset_id=?", (asset_id,))
         conn.execute("DELETE FROM asset_effective WHERE asset_id=?", (asset_id,))
+        # 项目篮故意保留失效引用供用户发现；语义向量只是可重建缓存，应随素材记录清掉。
+        optional = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('asset_embeddings','asset_embedding_dirty','asset_semantic_state')"
+        ).fetchall()}
+        if "asset_embeddings" in optional:
+            conn.execute("DELETE FROM asset_embeddings WHERE asset_id=?", (asset_id,))
+        if "asset_embedding_dirty" in optional:
+            conn.execute("DELETE FROM asset_embedding_dirty WHERE asset_id=?", (asset_id,))
+        if "asset_semantic_state" in optional:
+            conn.execute("DELETE FROM asset_semantic_state WHERE asset_id=?", (asset_id,))
         conn.execute("DELETE FROM assets WHERE asset_id=?", (asset_id,))
         db.fts_delete(conn, asset_id)
     db.write(_w)

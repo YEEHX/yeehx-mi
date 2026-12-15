@@ -61,8 +61,10 @@ def test_guard_allows_local(client):
 # ── 0-1 AI 解析失败 → 降级普通搜索，不再 400/500 ───────────────────────
 def test_ai_search_degrades_without_model(client, monkeypatch):
     from app import main as main_mod
+    seen = {}
 
     def boom(*a, **kw):
+        seen.update(kw)
         return {"ok": False, "error": "连不上模型(模拟)", "json": None}
 
     monkeypatch.setattr(main_mod.vision, "parse_command", boom)
@@ -71,7 +73,9 @@ def test_ai_search_degrades_without_model(client, monkeypatch):
     d = r.json()
     assert d.get("degraded") is True
     assert "连不上" in d.get("degraded_reason", "")
-    assert "assets" in d and d["parsed"]["action"] == "search"
+    assert "assets" in d
+    assert "action" not in d["parsed"] and "export" not in d["parsed"]
+    assert seen["timeout"] == 12
 
 
 def test_vision_catches_oserror(monkeypatch):
@@ -90,6 +94,39 @@ def test_vision_catches_oserror(monkeypatch):
     assert out["ok"] is False and "TLS" in out["error"]
     out = vision.suggest_tag_merges([{"name": "夜景"}], get_cfg())
     assert out["ok"] is False
+
+
+def test_app_switches_roundtrip_as_one_complete_snapshot(client):
+    before = client.get("/api/settings").json()["app"]
+    wanted = {
+        "card_scrub_enabled": False,
+        "lightbox_sound_enabled": False,
+        "startup_welcome_enabled": True,
+        "semantic_search_enabled": False,
+        "update_check": False,
+        "window_mode": False,
+        "lan_access": False,
+        "lan_write_access": False,
+        "auto_lut": False,
+    }
+    try:
+        saved = client.post("/api/settings/app", json=wanted)
+        assert saved.status_code == 200
+        assert all(saved.json()["app"][key] is value for key, value in wanted.items())
+        reread = client.get("/api/settings").json()["app"]
+        assert all(reread[key] is value for key, value in wanted.items())
+        health = client.get("/api/health").json()
+        assert health["lightbox_sound_enabled"] is False
+        assert health["startup_welcome_enabled"] is True
+        assert health["semantic_search_enabled"] is False
+    finally:
+        client.post("/api/settings/app", json=before)
+
+
+def test_semantic_switch_cannot_claim_enabled_before_model_and_index_are_ready(client):
+    saved = client.post("/api/settings/app", json={"semantic_search_enabled": True})
+    assert saved.status_code == 409
+    assert "一键开启" in saved.json()["detail"]
 
 
 # ── 0-4 标签库导出 / 导入 / 自动备份 ──────────────────────────────────

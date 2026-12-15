@@ -21,7 +21,9 @@ from app.config import get_cfg
 _LOCAL = threading.local()
 _WRITE_LOCK = threading.RLock()
 _DB_GEN = 0      # 数据库"代数"：reset_db() 自增，所有线程的旧连接按代数判废
+_WRITE_REVISION = 0
 FTS_OK = True
+SCHEMA_VERSION = 8
 T = TypeVar("T")
 
 
@@ -60,12 +62,8 @@ def connect() -> sqlite3.Connection:
 
 def _try_journal(conn: sqlite3.Connection, mode: str) -> bool:
     try:
-        conn.execute(f"PRAGMA journal_mode={mode}")
-        conn.execute("CREATE TABLE IF NOT EXISTS _probe(x)")
-        conn.execute("INSERT INTO _probe(x) VALUES (1)")
-        conn.execute("DROP TABLE _probe")
-        conn.commit()
-        return True
+        row = conn.execute(f"PRAGMA journal_mode={mode}").fetchone()
+        return bool(row and str(row[0]).upper() == mode.upper())
     except sqlite3.OperationalError:
         with contextlib.suppress(sqlite3.Error):
             conn.rollback()
@@ -98,6 +96,7 @@ def chunks(seq, n: int = 900):
 
 def write(fn: Callable[[sqlite3.Connection], T], *, retries: int = 8) -> T:
     """Run a write transaction with process-wide serialization and retry."""
+    global _WRITE_REVISION
     delay = 0.05
     last: Exception | None = None
     for _ in range(retries):
@@ -106,6 +105,7 @@ def write(fn: Callable[[sqlite3.Connection], T], *, retries: int = 8) -> T:
             try:
                 res = fn(conn)
                 conn.commit()
+                _WRITE_REVISION += 1
                 return res
             except sqlite3.OperationalError as e:
                 with contextlib.suppress(sqlite3.Error):
@@ -122,6 +122,19 @@ def write(fn: Callable[[sqlite3.Connection], T], *, retries: int = 8) -> T:
     raise last or sqlite3.OperationalError("database is locked")
 
 
+def cache_revision(conn: sqlite3.Connection | None = None) -> tuple:
+    """Connection-scoped cache stamp: local, worker, external and database replacement writes.
+
+    data_version is comparable only on the same connection. total_changes also
+    catches callers committing directly on that connection. TEMP writes may
+    conservatively miss a cache, but cannot conceal a persistent write.
+    """
+    conn = conn or connect()
+    database = tuple((row[1], row[2]) for row in conn.execute("PRAGMA database_list") if row[1] == "main")
+    return (_DB_GEN, _WRITE_REVISION, id(conn), database, conn.total_changes,
+            conn.execute("PRAGMA data_version").fetchone()[0])
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS volumes (
   volume_id           TEXT PRIMARY KEY,
@@ -136,6 +149,12 @@ CREATE TABLE IF NOT EXISTS volumes (
   updated_at          REAL
 );
 
+CREATE TABLE IF NOT EXISTS app_state (
+  key        TEXT PRIMARY KEY,
+  value      TEXT,
+  updated_at REAL
+);
+
 CREATE TABLE IF NOT EXISTS folders (
   folder_id      TEXT PRIMARY KEY,
   volume_id      TEXT,
@@ -145,6 +164,8 @@ CREATE TABLE IF NOT EXISTS folders (
   fingerprint    TEXT,
   scan_state     TEXT DEFAULT 'none',
   cover_thumb    TEXT,
+  preview_asset_id TEXT,
+  save_previews INTEGER DEFAULT 0,
   asset_count    INTEGER DEFAULT 0,
   child_count    INTEGER DEFAULT 0,
   hidden         INTEGER DEFAULT 0,
@@ -306,9 +327,11 @@ CREATE TABLE IF NOT EXISTS exports (
 );
 
 CREATE INDEX IF NOT EXISTS idx_folders_vol      ON folders(volume_id, parent_rel);
+CREATE INDEX IF NOT EXISTS idx_folders_hidden_path ON folders(hidden, volume_id, rel_path);
 CREATE INDEX IF NOT EXISTS idx_assets_folder    ON assets(folder_id);
 CREATE INDEX IF NOT EXISTS idx_assets_vol       ON assets(volume_id);
 CREATE INDEX IF NOT EXISTS idx_assets_status    ON assets(status);
+CREATE INDEX IF NOT EXISTS idx_assets_preview   ON assets(thumb_path);
 CREATE INDEX IF NOT EXISTS idx_eff_field_value  ON asset_effective(field, value);
 CREATE INDEX IF NOT EXISTS idx_eff_asset        ON asset_effective(asset_id);
 CREATE INDEX IF NOT EXISTS idx_tags_name        ON tags(name);
@@ -317,6 +340,9 @@ CREATE INDEX IF NOT EXISTS idx_folder_tags_tag  ON folder_tags(tag_id);
 CREATE INDEX IF NOT EXISTS idx_asset_tag_excludes_tag ON asset_tag_excludes(tag_id);
 CREATE INDEX IF NOT EXISTS idx_suggestions_status ON suggestions(status, hit_count);
 CREATE INDEX IF NOT EXISTS idx_tag_merge_suggestions_status ON tag_merge_suggestions(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_queue_status_created ON tasks(queue,status,created_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_updated ON tasks(status,updated_at);
+CREATE INDEX IF NOT EXISTS idx_task_items_task_status ON task_items(task_id,status);
 """
 
 FTS_SCHEMA = """
@@ -328,8 +354,60 @@ CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
 """
 
 
+def _has_app_schema(conn: sqlite3.Connection) -> bool:
+    return bool(conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='assets'"
+    ).fetchone())
+
+
+def _migration_backup(conn: sqlite3.Connection, old_version: int, new_version: int) -> Path | None:
+    """正式 migration 前做 SQLite 在线快照。
+
+    不能直接复制 ``miying.sqlite``：WAL 模式下最近提交可能仍在 ``-wal``。SQLite
+    backup API 会拿到一致快照；失败时拒绝迁移，宁可不开机也不拿真实库冒险。
+    """
+    cfg = get_cfg()
+    backup_dir = cfg.out_dir / "backups" / "database"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        backup_dir.chmod(0o700)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    dest = backup_dir / f"pre_migrate_v{old_version}_to_v{new_version}_{stamp}.sqlite"
+    if dest.exists():
+        dest = backup_dir / f"pre_migrate_v{old_version}_to_v{new_version}_{stamp}_{time.time_ns()}.sqlite"
+    # sqlite3.connect() normally follows the process umask and may create a world-readable
+    # file. Reserve the path at 0600 before SQLite opens it so migration snapshots never
+    # briefly expose descriptions, tags or project notes.
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    target = sqlite3.connect(str(dest))
+    try:
+        conn.backup(target)
+        ok = target.execute("PRAGMA quick_check").fetchone()
+        if not ok or ok[0] != "ok":
+            raise sqlite3.DatabaseError("迁移前数据库快照校验失败")
+        target.commit()
+        with contextlib.suppress(OSError):
+            dest.chmod(0o600)
+    except Exception:
+        target.close()
+        with contextlib.suppress(OSError):
+            dest.unlink()
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            target.close()
+    # 升级只增加恢复点，不顺带删除用户已有的迁移快照。
+    # 备份清理由明确的独立存储管理操作决定。
+    return dest
+
+
 def init_db():
     conn = connect()
+    old_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    had_schema = _has_app_schema(conn)
+    if had_schema and old_version < SCHEMA_VERSION:
+        _migration_backup(conn, old_version, SCHEMA_VERSION)
     conn.executescript(SCHEMA)
     global FTS_OK
     try:
@@ -340,19 +418,143 @@ def init_db():
         conn.executescript(
             "CREATE TABLE IF NOT EXISTS assets_fts (asset_id TEXT PRIMARY KEY, text TEXT);"
         )
-    _migrate(conn)
+    _migrate(conn, old_version)
     conn.commit()
     return conn
 
 
-def _migrate(conn: sqlite3.Connection):
-    """旧库就地升级（幂等）。"""
+def _migration_v1(conn: sqlite3.Connection):
+    """早期无版本迁移：候选置信度、内容指纹索引和重复忽略表。"""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(suggestions)").fetchall()}
     if "confidence" not in cols:
         conn.execute("ALTER TABLE suggestions ADD COLUMN confidence REAL DEFAULT 0")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_content ON assets(content_id)")
     # 重复检测的"忽略此组"（有意多盘备份的指纹不再提示）
     conn.execute("CREATE TABLE IF NOT EXISTS dup_ignores (content_id TEXT PRIMARY KEY, created_at REAL)")
+
+
+def _migration_v2(conn: sqlite3.Connection):
+    """给 FTS 行建立稳定映射，单素材更新从全表扫变为按 rowid 定点更新。"""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS assets_fts_map ("
+        "asset_id TEXT PRIMARY KEY, fts_rowid INTEGER UNIQUE NOT NULL)"
+    )
+    if FTS_OK:
+        conn.execute(
+            "INSERT OR IGNORE INTO assets_fts_map(asset_id,fts_rowid) "
+            "SELECT asset_id,rowid FROM assets_fts WHERE asset_id IS NOT NULL AND asset_id!=''"
+        )
+
+
+def _migration_v3(conn: sqlite3.Connection):
+    """创作项目篮：只保存素材 ID 虚拟引用，不复制或约束删除原素材。"""
+    from app.core import projects
+    projects.ensure_schema(conn)
+
+
+def _migration_v4(conn: sqlite3.Connection):
+    """混合语义检索：向量只保存于本地 SQLite，可随描述/标签重新生成。"""
+    from app.core import semantic
+    semantic.ensure_schema(conn)
+
+
+def _migration_v5(conn: sqlite3.Connection):
+    """Remove legacy project-library placeholders from metadata only.
+
+    Final Cut/Photos/Lightroom libraries are directories owned by their host apps, not
+    media assets. Older versions registered each container as a ``package`` asset. This
+    migration removes those database/search rows while deliberately leaving the package
+    and every file inside it untouched. Project-basket references remain as stale virtual
+    references so a migration never silently rewrites a user's selection history.
+    """
+    from app.core.files import IGNORED_LIBRARY_EXT
+
+    _migration_v2(conn)  # tolerate an old/partially repaired database missing the FTS map
+    where = ["kind='package'"]
+    args: list[str] = []
+    for ext in sorted(IGNORED_LIBRARY_EXT):
+        where.extend(["LOWER(rel_path) LIKE ?", "LOWER(rel_path) LIKE ?"])
+        args.extend([f"%{ext}", f"%{ext}/%"])
+    rows = conn.execute(
+        f"SELECT asset_id,folder_id FROM assets WHERE {' OR '.join(where)}", args,
+    ).fetchall()
+    if not rows:
+        return
+    ids = [r["asset_id"] for r in rows]
+    folder_ids = {r["folder_id"] for r in rows if r["folder_id"]}
+    optional = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' "
+        "AND name='asset_embeddings'"
+    ).fetchall()}
+    for chunk in chunks(ids):
+        qs = ",".join("?" * len(chunk))
+        for table in ("asset_tags", "asset_tag_excludes", "asset_effective"):
+            conn.execute(f"DELETE FROM {table} WHERE asset_id IN ({qs})", chunk)
+        if "asset_embeddings" in optional:
+            conn.execute(f"DELETE FROM asset_embeddings WHERE asset_id IN ({qs})", chunk)
+        for asset_id in chunk:
+            fts_delete(conn, asset_id)
+        conn.execute(f"DELETE FROM assets WHERE asset_id IN ({qs})", chunk)
+    for folder_id in folder_ids:
+        conn.execute(
+            "UPDATE folders SET asset_count=(SELECT COUNT(*) FROM assets WHERE folder_id=?),updated_at=? "
+            "WHERE folder_id=?",
+            (folder_id, now(), folder_id),
+        )
+
+
+def _migration_v6(conn: sqlite3.Connection):
+    from app.core import clips, annotations, projects
+    # Older v3-v5 libraries already have the original two project tables, so
+    # their v3 migration will not run again. Current clip migration needs the
+    # unified selection table before it backfills legacy clip positions.
+    projects.ensure_schema(conn)
+    clips.ensure_schema(conn)
+    annotations.ensure_schema(conn)
+
+
+def _migration_v7(conn: sqlite3.Connection):
+    """Upgrade existing v6 projects to real-folder references and mixed selections.
+
+    Extending the CREATE statements used by v3 only fixes newly created DBs.
+    Existing v6 libraries need their own versioned, backed-up migration.
+    Existing project/item/clip rows are retained; missing order rows append.
+    """
+    from app.core import projects, clips
+    projects.ensure_schema(conn)
+    clips.ensure_schema(conn)
+
+
+def _migration_v8(conn: sqlite3.Connection):
+    """Keep legacy covers; opt-in saving and manual folder choice start unset."""
+    columns = {r[1] for r in conn.execute('PRAGMA table_info(folders)')}
+    for name, definition in (('preview_asset_id', 'TEXT'), ('save_previews', 'INTEGER DEFAULT 0')):
+        if name not in columns:
+            conn.execute(f'ALTER TABLE folders ADD COLUMN {name} {definition}')
+
+
+_MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
+    1: _migration_v1,
+    2: _migration_v2,
+    3: _migration_v3,
+    4: _migration_v4,
+    5: _migration_v5,
+    6: _migration_v6,
+    7: _migration_v7,
+    8: _migration_v8,
+}
+
+
+def _migrate(conn: sqlite3.Connection, old_version: int | None = None):
+    """按 ``PRAGMA user_version`` 顺序升级；每一级完成后才推进版本号。"""
+    current = int(conn.execute("PRAGMA user_version").fetchone()[0]) if old_version is None else old_version
+    if current > SCHEMA_VERSION:
+        raise RuntimeError(f"数据库版本 {current} 高于当前程序支持的 {SCHEMA_VERSION}，请使用更新版本觅影")
+    for version in range(current + 1, SCHEMA_VERSION + 1):
+        fn = _MIGRATIONS[version]
+        fn(conn)
+        conn.execute(f"PRAGMA user_version={version}")
+        conn.commit()
 
 
 _CJK_RUN = _re.compile(r"[一-鿿]+")
@@ -381,8 +583,31 @@ def fts_like_terms(query: str) -> list[str]:
 def fts_set(conn: sqlite3.Connection, asset_id: str, text: str):
     stored = _cjk_split(text or "")
     if FTS_OK:
-        conn.execute("DELETE FROM assets_fts WHERE asset_id=?", (asset_id,))
-        conn.execute("INSERT INTO assets_fts(asset_id, text) VALUES (?,?)", (asset_id, stored))
+        mapped = conn.execute(
+            "SELECT fts_rowid FROM assets_fts_map WHERE asset_id=?", (asset_id,)
+        ).fetchone()
+        if mapped:
+            rowid = int(mapped[0])
+            conn.execute("DELETE FROM assets_fts WHERE rowid=?", (rowid,))
+            conn.execute(
+                "INSERT INTO assets_fts(rowid,asset_id,text) VALUES (?,?,?)",
+                (rowid, asset_id, stored),
+            )
+        else:
+            # FTS5 的 ``lastrowid`` 在 DELETE 后可能复用旧值；映射表又要求 rowid
+            # 全局唯一，会在批量重建时撞 UNIQUE。由映射表显式单调分配，写事务已由
+            # db.write 的进程锁串行化，因此这里不会竞态。
+            rowid = int(conn.execute(
+                "SELECT COALESCE(MAX(fts_rowid),0)+1 FROM assets_fts_map"
+            ).fetchone()[0])
+            conn.execute(
+                "INSERT INTO assets_fts(rowid,asset_id,text) VALUES (?,?,?)",
+                (rowid, asset_id, stored),
+            )
+            conn.execute(
+                "INSERT INTO assets_fts_map(asset_id,fts_rowid) VALUES (?,?)",
+                (asset_id, rowid),
+            )
     else:
         conn.execute(
             "INSERT INTO assets_fts(asset_id, text) VALUES (?,?) "
@@ -392,7 +617,15 @@ def fts_set(conn: sqlite3.Connection, asset_id: str, text: str):
 
 
 def fts_delete(conn: sqlite3.Connection, asset_id: str):
-    conn.execute("DELETE FROM assets_fts WHERE asset_id=?", (asset_id,))
+    if FTS_OK:
+        mapped = conn.execute(
+            "SELECT fts_rowid FROM assets_fts_map WHERE asset_id=?", (asset_id,)
+        ).fetchone()
+        if mapped:
+            conn.execute("DELETE FROM assets_fts WHERE rowid=?", (int(mapped[0]),))
+        conn.execute("DELETE FROM assets_fts_map WHERE asset_id=?", (asset_id,))
+    else:
+        conn.execute("DELETE FROM assets_fts WHERE asset_id=?", (asset_id,))
 
 
 def close_local():
@@ -404,20 +637,20 @@ def close_local():
 
 def reset_db():
     global _DB_GEN
-    cfg = get_cfg()
-    close_local()
-    for suffix in ("", "-wal", "-shm"):
-        p = Path(str(cfg.db_path) + suffix)
-        if p.exists():
-            p.unlink()
-    # 顺序关键：先在本线程把新库整个建好（建文件+全部表），再切代数。
-    # 反过来切，其他线程会在"新文件已存在但表还没建完"的毫秒窗口里撞上
-    # no such table——任务泵线程曾因此猝死（重置后生图正常、打标永远不来）。
-    conn = init_db()
-    _DB_GEN += 1            # 其他线程下次 connect() 自动换上这个已就绪的新库
-    _LOCAL.gen = _DB_GEN    # 本线程这条新连接登记为新代，不用自废重连
-    return conn
-
+    with _WRITE_LOCK:
+        database_path = _db_path()
+        close_local()
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(database_path) + suffix)
+            if p.exists():
+                p.unlink()
+        # 顺序关键：先在本线程把新库整个建好（建文件+全部表），再切代数。
+        # 反过来切，其他线程会在"新文件已存在但表还没建完"的毫秒窗口里撞上
+        # no such table——任务泵线程曾因此猝死（重置后生图正常、打标永远不来）。
+        conn = init_db()
+        _DB_GEN += 1            # 其他线程下次 connect() 自动换上这个已就绪的新库
+        _LOCAL.gen = _DB_GEN    # 本线程这条新连接登记为新代，不用自废重连
+        return conn
 
 def adopt_db():
     """升级助手搬来旧版本的库文件后调用：不删任何文件，只让全部线程换上新句柄。

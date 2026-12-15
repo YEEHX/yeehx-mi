@@ -116,10 +116,9 @@ def list_(status: str = "pending") -> list[dict]:
     out = []
     for r in rows:
         d = _row(r)
-        # Drop stale suggestions when the tag already exists.
+        # GET/列表必须保持只读。启动时 cleanup_stale_pending 会把这类历史候选
+        # 应用到已有标签并归档；这里仅隐藏尚未来得及清理的极短暂竞态。
         if status == "pending" and tags_mod.get_by_name(d["name"]):
-            _apply_existing_hit(d["name"], hits=d["hits"], source="stale_candidate_hit")
-            reject(d["id"])
             continue
         out.append(d)
     return out
@@ -213,6 +212,25 @@ def expire_watching(days: int = 90) -> int:
             "DELETE FROM suggestions WHERE status='watching' AND updated_at<?", (cutoff,)
         ).rowcount
     return db.write(_w) or 0
+
+
+def cleanup_stale_pending() -> int:
+    """把“候选词后来已成为正式标签”的历史记录在启动阶段一次性归档。
+
+    旧实现把这项写操作塞在 GET 列表里，导致只读页面请求可能触发标签继承重算。
+    """
+    rows = db.connect().execute(
+        "SELECT id,name,hits_json FROM suggestions WHERE status='pending'"
+    ).fetchall()
+    cleaned = 0
+    for row in rows:
+        if not tags_mod.get_by_name(row["name"]):
+            continue
+        hits = db.jloads(row["hits_json"], {"folders": [], "assets": []})
+        _apply_existing_hit(row["name"], hits=hits, source="stale_candidate_hit")
+        reject(row["id"])
+        cleaned += 1
+    return cleaned
 
 
 def reject(sid: str):

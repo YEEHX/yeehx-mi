@@ -24,7 +24,9 @@ DEFAULT_TAGS = {
     "内容": ["建筑", "古建筑", "人物", "街道", "山", "天空", "云", "植物", "车辆", "室内", "产品", "风景"],
     "拍法": ["航拍", "手持", "固定机位", "广角", "长焦", "延时", "特写", "移动镜头", "慢动作"],
     "氛围": ["冷峻", "温暖", "电影感", "科技感", "烟火气", "高级感", "清新", "复古"],
-    "来源": ["实拍", "AI", "DJI", "索尼相机", "尼康相机", "iPhone", "Midjourney", "即梦", "可灵", "Runway"],
+    "来源": ["实拍", "AI", "DJI", "大疆Pocket", "索尼相机", "尼康相机",
+           "佳能相机", "松下相机", "富士相机", "GoPro", "iPhone",
+           "Midjourney", "即梦", "可灵", "Runway"],
 }
 VOCAB_CATEGORY_MAP = {
     "主体": "内容",
@@ -524,13 +526,50 @@ def remove_ref(tag_id: str, ref: dict):
 
 def delete(tag_id: str):
     def _w(conn):
+        # 必须在删关联行之前冻结影响范围；否则 asset_effective / folder_tags 一删，
+        # 后续已无法知道哪些素材的 FTS 与语义文本含有这个标签。
+        asset_ids = {str(r[0]) for r in conn.execute(
+            "SELECT asset_id FROM asset_effective WHERE field='tag' AND value=? "
+            "UNION SELECT asset_id FROM asset_tags WHERE tag_id=?",
+            (tag_id, tag_id),
+        ).fetchall()}
+        folder_rows = [dict(r) for r in conn.execute(
+            "SELECT f.volume_id,f.rel_path FROM folders f "
+            "JOIN folder_tags ft ON ft.folder_id=f.folder_id WHERE ft.tag_id=?",
+            (tag_id,),
+        ).fetchall()]
         conn.execute("DELETE FROM folder_tags WHERE tag_id=?", (tag_id,))
         conn.execute("DELETE FROM asset_tags WHERE tag_id=?", (tag_id,))
         conn.execute("DELETE FROM asset_tag_excludes WHERE tag_id=?", (tag_id,))
         conn.execute("DELETE FROM asset_effective WHERE field='tag' AND value=?", (tag_id,))
         conn.execute("DELETE FROM tags WHERE id=?", (tag_id,))
-    db.write(_w)
+        return asset_ids, folder_rows
+
+    affected, folder_rows = db.write(_w)
     invalidate_term_cache()
+    # 同一标签可能打在父子多个文件夹；只保留每卷最外层根，避免大库重复遍历子树。
+    roots: list[tuple[str, str]] = []
+    for row in sorted(folder_rows, key=lambda item: (
+            str(item.get("volume_id") or ""),
+            len(str(item.get("rel_path") or "").strip("/")))):
+        volume_id = str(row.get("volume_id") or "")
+        rel_path = str(row.get("rel_path") or "").strip("/")
+        if any(volume_id == old_volume and
+               (not old_rel or rel_path == old_rel or rel_path.startswith(old_rel + "/"))
+               for old_volume, old_rel in roots):
+            continue
+        roots.append((volume_id, rel_path))
+
+    from app.core import folders as folders_mod, inheritance
+    conn = db.connect()
+    for volume_id, rel_path in roots:
+        folder_ids = folders_mod.descendants_ids(volume_id, rel_path)
+        for chunk in db.chunks(folder_ids):
+            qs = ",".join("?" * len(chunk))
+            affected.update(str(r[0]) for r in conn.execute(
+                f"SELECT asset_id FROM assets WHERE folder_id IN ({qs})", chunk
+            ).fetchall())
+    inheritance.recompute_many(affected)
 
 
 def label_map() -> dict:

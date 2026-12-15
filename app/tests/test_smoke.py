@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-pytestmark = pytest.mark.filterwarnings("ignore")
+pytestmark = [pytest.mark.filterwarnings("ignore"), pytest.mark.usefixtures("identifiable_test_volume")]
 
 
 # ── 基座 ──────────────────────────────────────────────────────────────
@@ -85,14 +85,16 @@ def test_fs_browse_indexes(client, media_dir):
 def test_quick_import_full_pipeline(client, media_dir):
     r = client.post("/api/scan/quick_import",
                     json={"root_path": str(media_dir), "mode": "full"}).json()
-    assert r["ok"] and r["folders"] >= 1
+    assert r["ok"] and r["discovering"] and r["task_id"]
     wait_tasks(client)
     assets = _assets_of(client, media_dir)
     assert len(assets) == 3
-    assert all(a["thumb"] for a in assets), "缩略图应全部生成"
+    assert not any(a["thumb"] for a in assets), "打标不应写入持久封面"
+    assert client.get(f"/api/asset/{assets[0]['asset_id']}/preview").status_code == 200
     detail = client.get(f"/api/asset/{assets[0]['asset_id']}").json()
     assert detail["status"] == "tagged"
     assert detail["desc_ai"].startswith("[MOCK]")
+    assert detail["folder_path"] == str(media_dir / "2026武汉" / "黄鹤楼航拍")
 
 
 # ── 5. 搜索 / 分面 / 排序分页 ─────────────────────────────────────────
@@ -214,14 +216,16 @@ def test_download_zip(client, media_dir):
     assert len(r.content) > 200
 
 
-# ── 13. AI 自然语言搜索（mock 解析）+ 追问叠加 ───────────────────────
-def test_ai_search_and_follow_up(client):
+# ── 13. AI 自然语言搜索（mock 解析）：每次独立，不继承上轮条件 ─────
+def test_ai_search_is_fresh_each_time(client):
     d = client.post("/api/ai_search", json={"q": "找有 测试夹标 的素材"}).json()
     assert "测试夹标" in (d["parsed"]["tags"] or [])
     assert d["total"] >= 3
-    follow = client.post("/api/ai_search",
-                         json={"q": "再加上 航拍 的", "base_tag_ids": d["parsed"]["tag_ids"]}).json()
-    assert len(follow["parsed"]["tag_ids"]) >= 2, "追问应在已选标签上叠加"
+    fresh = client.post("/api/ai_search",
+                        json={"q": "找 航拍 的", "base_tag_ids": d["parsed"]["tag_ids"]}).json()
+    assert "航拍" in fresh["parsed"]["tags"]
+    assert "测试夹标" not in fresh["parsed"]["tags"], "旧参数也不能让上一轮标签继续生效"
+    assert "action" not in fresh["parsed"] and "export" not in fresh["parsed"]
 
 
 # ── 14. 导出支持文件夹 target ────────────────────────────────────────
@@ -320,36 +324,13 @@ def test_clear_folder_target_full_tree(client, tmp_path_factory):
         assert not card.get("cover"), f"封面应清空，实际: {card.get('cover')}"
 
 
-# ── 19. AI 指令式导出：范围+条件+动作解析 → 确认执行 → 原素材零改动 ──
-def test_ai_command_export_copies_only(client, media_dir, tmp_path):
-    sub = media_dir / "2026武汉" / "黄鹤楼航拍"
-    before = {p.name: (p.stat().st_size, p.stat().st_mtime) for p in sub.iterdir() if p.is_file()}
+# ── 19. 顶栏 AI 只搜索，不提供导出动作或独立执行接口 ───────────────
+def test_ai_search_cannot_export(client, tmp_path):
     target = tmp_path / "AI导出区"
-    # 解析（mock 规则：在…里 → scope；导出到… → action=export+target；标签子串匹配。
-    # 范围名用 素材盘，避免和标签词（航拍/武汉）子串撞车）
-    d = client.post("/api/ai_search", json={"q": f"在 素材盘 里找 测试夹标 导出到 {target}"}).json()
-    p = d["parsed"]
-    assert p["action"] == "export"
-    assert p["scope"] and "素材盘" in p["scope"]["label"]
-    assert "测试夹标" in p["tags"]
-    assert str(target) in p["export"]["target"]
-    assert d["total"] >= 3, "范围+标签应命中该文件夹素材"
-    # 确认执行（前端确认框点确认后调的接口）
-    r = client.post("/api/ai_export", json={"tag_ids": p["tag_ids"], "keywords": p["keywords"],
-                                            "scope": p["scope"], "type": "original",
-                                            "target": str(target)}).json()
-    assert r["ok"] and r["count"] >= 3
-    wait_tasks(client)
-    exported = [f for f in target.iterdir() if f.suffix == ".jpg"]
-    assert len(exported) >= 3, "目标文件夹应有复制出的文件"
-    # 铁律验证：原始素材一个字节都不能动
-    after = {p.name: (p.stat().st_size, p.stat().st_mtime) for p in sub.iterdir() if p.is_file()}
-    assert before == after, "原始素材的大小/修改时间必须完全不变"
-    # 相对路径目标必须拒绝
-    bad = client.post("/api/ai_export", json={"tag_ids": p["tag_ids"], "keywords": "",
-                                              "scope": p["scope"], "type": "original",
-                                              "target": "相对路径不行"})
-    assert bad.status_code == 400
+    d = client.post("/api/ai_search",
+                    json={"q": f"找 测试夹标 导出前三个到 {target}"}).json()
+    assert "action" not in d["parsed"] and "export" not in d["parsed"]
+    assert client.post("/api/ai_export", json={"target": str(target)}).status_code == 404
 
 
 # ── 20. 关于页数据：品牌配置 + 版本 + 更新日志 ───────────────────────
@@ -410,25 +391,41 @@ def test_auto_lut_manual_override(client, media_dir):
     assets = _assets_of(client, media_dir)
     aid = assets[0]["asset_id"]
     # 手动「直出」(__none__) 必须压过自动这一级
-    client.post("/api/apply", json={"targets": [{"type": "asset", "id": aid}],
+    result = client.post("/api/apply", json={"targets": [{"type": "asset", "id": aid}],
                                     "op": "set_lut", "lut": "__none__"})
+    assert result.json()["thumb_task"] is None, "更换 LUT 不应为无离线小图的素材创建持久封面"
     assert TH.effective_lut(A.get(aid)) == "__none__"
     # 开关在设置接口可读可写
     s = client.get("/api/settings").json()
     assert "auto_lut" in s["app"]
+    assert s["app"]["card_scrub_enabled"] is True
+    assert client.get("/api/health").json()["card_scrub_enabled"] is True
+    assert s["app"]["ui_layout"] == "desk"
+    assert s["app"]["ui_theme"] == "noir"
+    client.post("/api/settings/app", json={"ui_layout": "cinema", "ui_theme": "cloud"})
+    assert client.get("/api/settings").json()["app"]["ui_layout"] == "cinema"
+    assert client.get("/api/health").json()["ui_theme"] == "cloud"
+    client.post("/api/settings/app", json={"ui_layout": "desk", "ui_theme": "noir"})
+    client.post("/api/settings/app", json={"ui_layout": "catalog"})
+    assert client.get("/api/settings").json()["app"]["ui_layout"] == "desk"
+    client.post("/api/settings/app", json={"card_scrub_enabled": False})
+    assert client.get("/api/settings").json()["app"]["card_scrub_enabled"] is False
+    assert client.get("/api/health").json()["card_scrub_enabled"] is False
+    client.post("/api/settings/app", json={"card_scrub_enabled": True})
     client.post("/api/settings/app", json={"auto_lut": False})
     assert client.get("/api/settings").json()["app"]["auto_lut"] is False
     client.post("/api/settings/app", json={"auto_lut": True})
 
 
-# ── 18. 按表单列模型不落盘 ───────────────────────────────────────────
+# ── 18. 未保存连接禁止探测且不落盘 ───────────────────────────────────────────
 def test_models_list_no_save(client):
     from app.config import get_cfg
     cfg = get_cfg()
     before = cfg.model_settings_path.read_text() if cfg.model_settings_path.exists() else None
-    d = client.post("/api/models/list", json={"provider": "api", "api_base_url": "http://127.0.0.1:9",
-                                              "api_key": "junk"}).json()
-    assert d["ok"] is False
+    response = client.post("/api/models/list", json={"provider": "api", "api_base_url": "http://127.0.0.1:9",
+                                              "api_key": "junk"})
+    assert response.status_code == 400
+    assert "保存连接" in response.json()["detail"]
     after = cfg.model_settings_path.read_text() if cfg.model_settings_path.exists() else None
     assert before == after
     assert client.get("/api/settings").json()["model"]["provider"] == "local"

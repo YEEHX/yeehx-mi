@@ -1,19 +1,20 @@
-"""缩略图 + LUT（单张当前图、文件夹优先、可重算）。
+"""Optional offline JPEGs and tagging-frame selection.
 
-- 缩略图永远只留一张当前图：默认原片；选 LUT→从原素材重算套 LUT、覆盖；
-  单张选"无 LUT"→排除文件夹 LUT、用原片重算覆盖。
-- 视频存代表帧时间点（facts.rep_ts），换 LUT/重生成都用同一时间点，避免画面跳。
-- 主色随之重算（套 LUT 后）。
-- LUT 不参与扫描/定位/打标，只用于重生成缩略图。
+Normal browsing and AI tagging read originals through ephemeral previews. Legacy
+thumbnail generation remains available only as an explicit offline-image feature.
+Choosing a tagging frame saves its time, marks old labels stale, and calls no AI.
+LUT helpers remain shared by detail viewing, explicit exports and AI evidence.
 """
 from __future__ import annotations
 import os
+import math
 import re
 import tempfile
 from pathlib import Path
 
+from app import db
 from app.config import get_cfg
-from app.media import frames, luts, color, metadata
+from app.media import frames, luts, color, metadata, cancellation
 from app.core import volumes, assets as assets_mod, inheritance
 from app.core.files import RAW_EXT
 
@@ -31,22 +32,43 @@ def lut_filter_for(lut_name: str | None) -> str | None:
     return None   # 缺 .cube → 不套（觅影不造假色，提示在 UI）
 
 
-def generate(asset_id: str, lut_name: str | None = None) -> dict:
+def generate(asset_id: str, lut_name: str | None = None, *, preview_ts: float | None = None) -> dict:
     """生成/重生成一条素材的当前缩略图（套指定 LUT；None=原片），并重算主色。"""
     cfg = get_cfg()
+    cancellation.checkpoint()
     a = assets_mod.get(asset_id)
     if not a:
         return {"ok": False, "error": "素材不存在"}
+    from app.core import folders
+    if folders.is_hidden_path(a['volume_id'], a['rel_path']):
+        return {'ok': False, 'error': 'hidden'}
     src = volumes.abspath(a)
     if src is None or not src.exists():
         return {"ok": False, "error": "offline", "kind": a["kind"]}
-
+    from app.core.annotations import source_snapshot
+    started_source = source_snapshot(a)
     cfg.thumbs_dir.mkdir(parents=True, exist_ok=True)
-    dest = cfg.thumbs_dir / f"{asset_id}.jpg"
+    with tempfile.TemporaryDirectory(prefix=".miying-thumb-", dir=cfg.thumbs_dir) as directory:
+        return _generate_staged(asset_id, lut_name, a, src, Path(directory), started_source, preview_ts)
+
+
+def _generate_staged(asset_id: str, lut_name: str | None, a: dict, src: Path,
+                     work_dir: Path, started_source: tuple, preview_ts: float | None = None) -> dict:
+    from copy import copy
+    from app.media import saved_previews
+    cfg = copy(get_cfg())
+    cfg.thumb_max_px = cfg.max_px = saved_previews.MAX_PX
+    source_revision = metadata.source_revision(src)
+    initial_manual_lut = inheritance.effective(a).get("lut")
+    dest = work_dir / f"{asset_id}.jpg"
     lf = lut_filter_for(lut_name)
+    if lut_name not in (None, '', '原片', '无LUT', NONE_LUT) and not lf:
+        return {'ok': False, 'error': f'所选 LUT「{lut_name}」不可用，已有预览图已保留；请选择可用 LUT 或直出'}
     kind = a["kind"]
     facts = a.get("facts") or {}
     ok = False
+    decode_error = ""
+    patch = {}
 
     if kind in ("photo", "timelapse", "raw"):
         real_src = src
@@ -72,7 +94,7 @@ def generate(asset_id: str, lut_name: str | None = None) -> dict:
                 except OSError:
                     pass
         else:
-            outs, _ = frames.photo_derivative(real_src, cfg.thumbs_dir, asset_id, cfg)
+            outs, _ = frames.photo_derivative(real_src, work_dir, asset_id, cfg)
             ok = bool(outs)
         if tmp and tmp.exists():
             try:
@@ -81,26 +103,25 @@ def generate(asset_id: str, lut_name: str | None = None) -> dict:
                 pass
 
     elif kind in ("video", "film", "red"):
-        rep_ts = facts.get("rep_ts")
-        if rep_ts is None:
-            outs, info = frames.video_derivative(src, cfg.thumbs_dir, asset_id, cfg, lf)
+        chosen_ts = preview_ts if preview_ts is not None else facts.get("preview_ts")
+        if chosen_ts is None:
+            outs, info = frames.video_derivative(src, work_dir, asset_id, cfg, lf)
             ok = bool(outs)
+            decode_error = str(info.get("error") or "")
             dur = info.get("duration")
             fp = info.get("frame_position")
-            patch = {}
             if dur:
                 patch["duration"] = round(float(dur), 3)
             if dur and isinstance(fp, str) and fp.endswith("%"):
                 try:
-                    patch["rep_ts"] = round(dur * float(fp[:-1]) / 100, 3)
+                    patch["preview_ts"] = round(dur * float(fp[:-1]) / 100, 3)
                 except ValueError:
                     pass
-            if patch:
-                assets_mod.set_facts(asset_id, patch)
         else:
-            ok = frames._grab(src, rep_ts, dest, cfg.thumb_max_px, lf)
+            ok, decode_error = frames._grab_detailed(src, chosen_ts, dest, cfg.thumb_max_px, lf)
+            if ok:
+                patch["preview_ts"] = chosen_ts
     else:
-        assets_mod.set_fields(asset_id, thumb_path="", thumb_lut="")
         return {"ok": False, "kind": kind, "error": "该类型无缩略图", "unsupported": True}
 
     if not ok or not dest.exists():
@@ -109,23 +130,56 @@ def generate(asset_id: str, lut_name: str | None = None) -> dict:
                     "kind": kind, "unsupported": True}
         if kind == "raw" or src.suffix.lower() in RAW_EXT:
             return {"ok": False, "error": "RAW 解码失败：建议安装 exiftool（mac：brew install exiftool；Windows：exiftool.org 下载）或 pip 装 rawpy", "kind": kind}
-        return {"ok": False, "error": "缩略图生成失败", "kind": kind}
+        return {"ok": False, "error": decode_error or "缩略图生成失败", "kind": kind}
 
+    from app.core.annotations import source_snapshot
+    current_before_encode = assets_mod.get(asset_id)
+    if current_before_encode is None or source_snapshot(current_before_encode) != started_source:
+        return {"ok": False, "error": "原素材已变化，旧预览图未写入，请重试", "kind": kind}
+    # Verify compact rendered pixels before touching a usable old picture.
+    compact = work_dir / 'verified.jpg'
+    try:
+        saved_previews.encode(dest, compact)
+    except (OSError, ValueError, SyntaxError):
+        return {"ok": False, "error": "新预览图校验失败，已有图片已保留", "kind": kind}
+    os.replace(compact, dest)
+    cancellation.checkpoint()
     # 主色（套 LUT 后重算）
     try:
         colors = color.extract_color_tags(dest)
     except Exception:
         colors = []
-    assets_mod.set_facts(asset_id, {"color": colors})
-    assets_mod.set_fields(asset_id, thumb_path=f"{asset_id}.jpg",
-                          thumb_lut=("" if not lut_name or lut_name in ("原片", NONE_LUT) else lut_name))
-    inheritance.recompute(asset_id)
+    from app.core.annotations import source_snapshot
+    with db._WRITE_LOCK:
+        cancellation.checkpoint()
+        from app.core import folders
+        if folders.is_hidden_path(a['volume_id'], a['rel_path']):
+            return {'ok': False, 'error': 'hidden'}
+        if metadata.source_revision(src) != source_revision:
+            return {'ok': False, 'error': '原片已变化，保留已有预览图，请重试'}
+        current = assets_mod.get(asset_id)
+        if current is None or source_snapshot(current) != started_source:
+            return {"ok": False, "error": "原素材已变化，旧缩略图未写入，请重试", "kind": kind}
+        if (current.get('facts') or {}).get('preview_hidden_at') != facts.get('preview_hidden_at'):
+            return {'ok': False, 'error': 'hidden'}
+        if inheritance.effective(current).get("lut") != initial_manual_lut:
+            return {"ok": False, "error": "文件夹 LUT 已变化，已有图片保留，请重试"}
+        if (current.get("lut") != a.get("lut")
+                or (current.get("facts") or {}).get("preview_ts") != facts.get("preview_ts")):
+            return {"ok": False, "error": "封面或 LUT 选择已变化，旧缩略图未写入，请重试", "kind": kind}
+        os.replace(dest, cfg.thumbs_dir / f"{asset_id}.jpg")
+        assets_mod.set_facts(asset_id, {**patch, "color": colors, "preview_stale": False,
+                                      "preview_encoding": {"max_px": saved_previews.MAX_PX, "quality": saved_previews.JPEG_QUALITY},
+                                      "preview_lut_requested": lut_name or "", "preview_lut_applied": lut_name if lf else ""})
+        assets_mod.set_fields(asset_id, thumb_path=f"{asset_id}.jpg",
+                              thumb_lut=(lut_name if lf else ""))
+        inheritance.recompute(asset_id)
     return {"ok": True, "thumb": f"{asset_id}.jpg", "kind": kind, "colors": colors}
 
 
-# ── 自动 LUT 识别（只做实测可靠的两类；2026-06 用真实素材测过：
-#    R3D=容器即证据；索尼=机内 capturegammaequation 字段，log/直出双向可判。
-#    大疆没有任何可靠信号——元数据/文件名/colr/位深/直方图五条路全被实测证伪，不猜。）──
+# ── 自动 LUT 识别（只使用可双向确认的信号：
+#    R3D=容器即证据；索尼=机内 capturegammaequation 字段；
+#    DJI=同名遥测 SRT 的 color_md。没有可信 SRT 时仍不按文件名/机型猜。）──
 _SONY_GAMMA_RE = re.compile(rb'capturegammaequation"\s*value="([^"]{2,40})"')
 _AUTOLUT_SCAN = 16 * 1024 * 1024
 
@@ -138,34 +192,47 @@ def detect_auto_lut(src: Path, kind: str) -> str:
         return ""
     try:
         size = src.stat().st_size
+        windows = [(0, min(_AUTOLUT_SCAN, size))]
+        if size > _AUTOLUT_SCAN:
+            windows.append((max(_AUTOLUT_SCAN, size - _AUTOLUT_SCAN), min(_AUTOLUT_SCAN, size - _AUTOLUT_SCAN)))
         with src.open("rb") as f:
-            head = f.read(min(_AUTOLUT_SCAN, size))
-            tail = b""
-            if size > _AUTOLUT_SCAN * 2:
-                f.seek(-_AUTOLUT_SCAN, 2)
-                tail = f.read(_AUTOLUT_SCAN)
+            for offset, remaining in windows:
+                f.seek(offset)
+                carry = b""
+                while remaining > 0:
+                    cancellation.checkpoint()
+                    chunk = f.read(min(256 * 1024, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    # Metadata is normally near a container edge. Streaming with
+                    # overlap avoids 32 MiB joins/lowercase copies per visible card
+                    # and stops immediately once the camera's exact marker is found.
+                    sample = carry + chunk.lower()
+                    m = _SONY_GAMMA_RE.search(sample)
+                    if m and b"s-log3" in m.group(1):
+                        return "S-Log3"
+                    carry = sample[-160:]
     except OSError:
         return ""
-    m = _SONY_GAMMA_RE.search((head + tail).lower())
-    if m and b"s-log3" in m.group(1):
-        return "S-Log3"
     return ""   # rec709/s-cinetone 等＝明确直出；没字段＝不判，一律不套
 
 
 def auto_lut(asset: dict) -> str | None:
-    """自动 LUT（开关可关）。结果缓存进 facts，只算一次；卷离线不缓存下次再试。"""
-    cfg = get_cfg()
-    if not getattr(cfg, "auto_lut", True):
+    """Online originals share revision-aware detection with browsing and export."""
+    if not getattr(get_cfg(), "auto_lut", True):
         return None
     facts = asset.get("facts") or {}
-    if "auto_lut" in facts:
-        return facts["auto_lut"] or None
     src = volumes.abspath(asset)
-    if src is None or not src.exists():
-        return None
-    val = detect_auto_lut(src, asset.get("kind") or "")
-    assets_mod.set_facts(asset["asset_id"], {"auto_lut": val})
-    return val or None
+    if src is not None and src.is_file():
+        from app.media.previews import auto_lut as detect_current
+        result = detect_current(asset, src)
+    else:
+        profile = metadata.capture_lut_profile(facts.get("capture_metadata"))
+        result = profile if profile is not None else facts.get("auto_lut")
+    if facts.get("auto_lut") != (result or ""):
+        assets_mod.set_facts(asset["asset_id"], {"auto_lut": result or ""})
+    return result or None
 
 
 def effective_lut(asset: dict) -> str | None:
@@ -187,20 +254,33 @@ def regenerate_effective(asset_id: str) -> dict:
 
 
 def set_rep_frame(asset_id: str, ts: float) -> dict:
-    """手动换帧：把视频代表帧时间点（秒）写回 facts.rep_ts，再按当前生效 LUT 重生成缩略图。
-    缩略图、单张下载、批量 zip、导出图片都读同一个 rep_ts —— 换完这一帧，下游全部自动跟随。
-    只对视频/成片/RED 生效（照片没有「帧」可换）。"""
+    """Save a tagging frame choice only; browsing/export time and AI are independent."""
     a = assets_mod.get(asset_id)
     if not a:
         return {"ok": False, "error": "素材不存在"}
     if a.get("kind") not in ("video", "film", "red"):
-        return {"ok": False, "error": "只有视频可以换帧"}
+        return {"ok": False, "error": "只有视频可以选择打标画面"}
     try:
-        ts = max(0.0, round(float(ts), 3))
+        ts = round(float(ts), 3)
+        if not math.isfinite(ts) or ts < 0:
+            raise ValueError()
+        duration = (a.get("facts") or {}).get("duration")
+        if duration and ts >= float(duration):
+            raise ValueError()
     except (TypeError, ValueError):
-        return {"ok": False, "error": "时间点无效"}
-    assets_mod.set_facts(asset_id, {"rep_ts": ts})   # generate 会重新读到这个 rep_ts，抽这一帧
-    return generate(asset_id, effective_lut(a))
+        return {"ok": False, "error": "时间点无效或超过视频范围"}
+    with db._WRITE_LOCK:
+        current = assets_mod.get(asset_id)
+        if not current:
+            return {"ok": False, "error": "素材不存在"}
+        facts = current.get("facts") or {}
+        changed = facts.get("rep_ts") != ts
+        stale = bool(facts.get("tagging_stale") or (changed and current.get("status") == "tagged"))
+        assets_mod.set_facts(asset_id, {"rep_ts": ts, "tagging_stale": stale})
+        if stale:
+            assets_mod.set_fields(asset_id, status="pending")
+    return {"ok": True, "rep_ts": ts, "tagging_stale": stale, "ai_called": False,
+            "message": "打标画面已保存，重新打标后更新标签；普通浏览和导出选帧不变"}
 
 
 def remove_lut_preset(name: str) -> dict:

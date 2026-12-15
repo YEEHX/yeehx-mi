@@ -27,14 +27,20 @@ python -c "import sys; raise SystemExit(0 if sys.version_info>=(3,10) else 1)" >
 if not errorlevel 1 set "PYCMD=python"
 if defined PYCMD goto HAVEPY
 
-rem ── 1b) 没有就自动下载便携版（国内镜像秒下；gzip 自带校验，解不开=没下完整） ──
+rem ── 1b) 没有就自动下载便携版；固定 SHA-256 不匹配则绝不解压执行 ──
 echo 没找到 Python —— 自动下载便携版（约 21MB，只装进觅影自己的文件夹，不碰你的系统）…
 echo 进度条不动也别关：镜像偶尔慢几秒。
 if not exist "runtime" mkdir runtime
-set "PBS_URL=https://registry.npmmirror.com/-/binary/python-build-standalone/20260623/cpython-3.12.13+20260623-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+set "PBS_FILE=cpython-3.12.13+20260623-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+set "PBS_URL=https://registry.npmmirror.com/-/binary/python-build-standalone/20260623/%PBS_FILE%"
+set "PBS_SHA256="
+if not exist "runtime-checksums.sha256" goto NOCHECKSUM
+for /f "tokens=1,2" %%H in ('findstr /r /c:" %PBS_FILE%$" "runtime-checksums.sha256"') do set "PBS_SHA256=%%H"
+if not defined PBS_SHA256 goto NOCHECKSUM
 powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; try { Invoke-WebRequest -Uri '%PBS_URL%' -OutFile 'runtime\pbs.tar.gz' -TimeoutSec 300 } catch { exit 1 }"
 if errorlevel 1 goto NOPYTHON
-for %%A in ("runtime\pbs.tar.gz") do if %%~zA LSS 10000000 goto NOPYTHON
+powershell -NoProfile -Command "$actual=(Get-FileHash -Algorithm SHA256 'runtime\pbs.tar.gz').Hash.ToLowerInvariant(); if ($actual -ne '%PBS_SHA256%') { Write-Host ('SHA-256 不一致：' + $actual); exit 1 }"
+if errorlevel 1 goto BADCHECKSUM
 tar -xzf "runtime\pbs.tar.gz" -C "runtime"
 if errorlevel 1 goto NOPYTHON
 del "runtime\pbs.tar.gz" >nul 2>&1
@@ -63,11 +69,28 @@ exit /b 0
 
 :NOPYTHON
 echo.
-echo 自动下载没成功（网络或镜像问题）。手动装一次也很快：
-echo   即将打开国内镜像下载页 —— 下载后双击安装，
+echo 自动下载没成功（网络问题或文件不完整）。手动装一次也很快：
+echo   即将打开 Python 官方下载页 —— 下载后双击安装，
 echo   安装第一屏务必勾选 "Add python.exe to PATH"。
 echo 装好后请再双击一次本文件。
-start https://mirrors.huaweicloud.com/python/3.12.8/python-3.12.8-amd64.exe
+start https://www.python.org/downloads/windows/
+pause
+exit /b 1
+
+:NOCHECKSUM
+echo.
+echo 安全校验清单缺失或无此机型：%PBS_FILE%
+echo 为防止安装来源不明的运行时，已停止自动下载。
+start https://www.python.org/downloads/windows/
+pause
+exit /b 1
+
+:BADCHECKSUM
+del "runtime\pbs.tar.gz" >nul 2>&1
+echo.
+echo 下载文件未通过固定 SHA-256 校验，已删除且不会安装。
+echo 这可能是镜像同步异常或下载被篡改。请从 Python 官网手动安装。
+start https://www.python.org/downloads/windows/
 pause
 exit /b 1
 

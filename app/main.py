@@ -13,10 +13,15 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import hmac
 import shutil
 import socket
 import sqlite3
 import subprocess
+import threading
+from contextlib import ExitStack
+from functools import wraps
+from collections import OrderedDict
 from pathlib import Path
 
 from fastapi import FastAPI, Body, Query, HTTPException, Request
@@ -28,15 +33,56 @@ from app import db, tasks, export, __version__ as APP_VERSION
 from app import brand as brand_mod
 from app.config import get_cfg
 from app.core import volumes, folders, assets as A, tags as TG, candidates as C, tag_merges as TM, inheritance, search as S
+from app.core import semantic_service
+from app.core import tagging_state
 from app.core import osplat
+from app.core.path_scope import descendant_pattern
 from app.core import tag_io
 from app.core import files as fmod
+from app.core.backup import _readonly_uri
 from app.scan import scanner
-from app.media import thumbnails, frames
+from app.media import metadata, thumbnails, frames, saved_previews
 from app.ai import vision
+from app.ai.connections import config_for
+from app.routers.backup import router as backup_router
+from app.routers.projects import router as projects_router
+from app.routers.semantic import router as semantic_router
+from app.routers.clips import router as clips_router
+from app.routers.media_tools import router as media_tools_router
+from app.routers.reference_spec import router as reference_spec_router
+from app.routers.dji_cleanup import router as dji_cleanup_router
+from app.routers.maintenance import router as maintenance_router
+from app.routers.ai_connections import router as ai_connections_router
+from app.routers.previews import router as previews_router
+from app.routers.storage import router as storage_router
+from app.routers.hidden import router as hidden_router
 
 app = FastAPI(title="玩椰 YEEHX · 觅影")
+app.include_router(backup_router)
+app.include_router(projects_router)
+app.include_router(semantic_router)
+app.include_router(clips_router)
+app.include_router(media_tools_router)
+app.include_router(reference_spec_router)
+app.include_router(dji_cleanup_router)
+app.include_router(maintenance_router)
+app.include_router(ai_connections_router)
+app.include_router(previews_router)
+app.include_router(storage_router)
+app.include_router(hidden_router)
 WEB = Path(__file__).resolve().parent / "web"
+
+
+def _idle_operation(function):
+    @wraps(function)
+    def guarded(*args, **kwargs):
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(tasks.idle_guard())
+            except RuntimeError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            return function(*args, **kwargs)
+    return guarded
 
 # ── 访问守卫：本机 + 可选局域网（手机） ──────────────────────────────────
 # 本机客户端：Host 必须是本机名（挡 DNS rebinding）；非 GET 校验 Origin（挡 CSRF）。
@@ -46,6 +92,21 @@ WEB = Path(__file__).resolve().parent / "web"
 _LOCAL_HOSTNAMES = {"127.0.0.1", "localhost", "::1", "testserver"}
 _LOCAL_CLIENT_IPS = {"127.0.0.1", "::1", "testclient"}
 _PRIVATE_HOST_RE = re.compile(r"^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.)")
+_LAN_LOCAL_ONLY_PREFIXES = (
+    "/api/settings", "/api/models", "/api/db", "/api/danger", "/api/upgrade",
+    "/api/tags/import", "/api/luts", "/api/backup", "/api/semantic/index",
+    "/api/semantic/status", "/api/dialog/", "/api/setup", "/api/clips/export",
+    "/api/reference-spec", "/api/dji-cleanup", "/api/media-tools/reference", "/api/maintenance", "/api/storage",
+)
+_LAN_SAFE_WRITE_RE = re.compile(r"^/api/asset/[^/]+/score$")
+_LAN_FRAME_CANDIDATES_RE = re.compile(r"^/api/asset/[^/]+/frame_candidates(?:/|$)")
+_LAN_ASSET_DOWNLOAD_RE = re.compile(r"^/api/asset/[^/]+/download$")
+# 这些接口虽然使用 POST 承载较复杂的查询 JSON，但语义上只读。若把所有 POST 都
+# 当成写操作，默认只读的手机端会连普通搜索也用不了。这里只做精确路径白名单，
+# 导出、建索引、打标等真正会改变状态的 POST 仍按下面的写权限规则处理。
+_LAN_READ_ONLY_POST_PATHS = frozenset({
+    "/api/search", "/api/search/selection", "/api/ai_search", "/api/semantic/search",
+})
 
 
 def _hostname_of(host: str) -> str:
@@ -62,13 +123,33 @@ def _origin_hostname(origin: str) -> str:
     return (urlparse(origin).hostname or "").lower()
 
 
+def _lan_is_read_only_request(method: str, path: str) -> bool:
+    method = str(method or "").upper()
+    return method in {"GET", "HEAD", "OPTIONS"} or (
+        method == "POST" and path in _LAN_READ_ONLY_POST_PATHS
+    )
+
+
+def _lan_is_local_only(path: str, query_params=None) -> bool:
+    """识别会操作宿主机 UI/持久文件的端点；GET 也不当然等于无副作用。"""
+    if any(path.startswith(prefix) for prefix in _LAN_LOCAL_ONLY_PREFIXES):
+        return True
+    if _LAN_FRAME_CANDIDATES_RE.match(path):
+        # 候选帧会持续写 out/cand，且选择/清理接口本来就不对 LAN 开放。
+        return True
+    if _LAN_ASSET_DOWNLOAD_RE.match(path) and query_params is not None:
+        # 普通浏览器下载仍可用；只有写到“宿主电脑桌面”的快捷模式限本机。
+        return str(query_params.get("to") or "").lower() == "desktop"
+    return False
+
+
 def _lan_request_allowed(host_name: str, token: str, origin_host: str | None, cfg) -> tuple[bool, int, str]:
     """局域网客户端的放行判定（纯函数，便于单测）。origin_host=None 表示无需校验 Origin。"""
     if not cfg.lan_access:
         return False, 403, "局域网访问未开启（电脑端设置页可开启）"
     if not (_PRIVATE_HOST_RE.match(host_name) or host_name in _LOCAL_HOSTNAMES):
         return False, 403, "Host 校验失败"
-    if not cfg.lan_token or token != cfg.lan_token:
+    if not cfg.lan_token or not hmac.compare_digest(str(token), str(cfg.lan_token)):
         return False, 401, "需要访问口令：请用电脑端设置页给出的带口令地址打开"
     if origin_host and not (_PRIVATE_HOST_RE.match(origin_host) or origin_host in _LOCAL_HOSTNAMES):
         return False, 403, "跨站请求被拒绝（Origin 校验失败）"
@@ -97,10 +178,18 @@ async def _access_guard(request, call_next):
     ok, code, msg = _lan_request_allowed(host_name, token, origin_host, cfg)
     if not ok:
         return JSONResponse({"error": msg}, status_code=code)
+    path = request.url.path
+    if _lan_is_local_only(path, request.query_params):
+        return JSONResponse({"error": "这个管理功能只允许在电脑本机操作"}, status_code=403)
+    if not _lan_is_read_only_request(request.method, path):
+        if not getattr(cfg, "lan_write_access", False):
+            return JSONResponse({"error": "局域网访问默认为只读；请在电脑端明确开启手机打星"}, status_code=403)
+        if not _LAN_SAFE_WRITE_RE.match(path):
+            return JSONResponse({"error": "局域网仅允许打星，管理与危险操作必须回电脑完成"}, status_code=403)
     resp = await call_next(request)
     if request.query_params.get("token") == cfg.lan_token and request.cookies.get("miying_token") != cfg.lan_token:
         resp.set_cookie("miying_token", cfg.lan_token, max_age=30 * 86400,
-                        httponly=True, samesite="lax")   # 首次带口令打开后落 cookie，之后不用再带
+                        httponly=True, samesite="strict")   # 首次带口令打开后落 cookie，之后不用再带
     return resp
 
 
@@ -125,27 +214,52 @@ def _check_tls_bundle():
 
 
 def _backfill_covers():
-    """存量封面回填（1-3 一次性迁移，幂等且廉价）：浏览页改为只读 cover_thumb 后，
-    老库里"自己没直属素材、靠现场扫子树拿封面"的父文件夹会变空白——这里
-    先用直属素材补，再让子级封面沿父链向上填空。"""
+    """存量封面回填（v2，一次性、后台执行）。
+
+    除旧库迁移外，也修复“封面素材记录已删除，但剩余素材已有缩略图”的历史状态；
+    只改派生的 cover_thumb，不重新抽帧、不调用模型。
+    """
     conn = db.connect()
-    empty = {r["folder_id"]: dict(r) for r in conn.execute(
-        "SELECT * FROM folders WHERE cover_thumb IS NULL OR cover_thumb=''").fetchall()}
-    if not empty:
+    marker = conn.execute(
+        "SELECT value FROM app_state WHERE key='cover_backfill_v2'"
+    ).fetchone()
+    if marker:
+        return
+    asset_thumbs = {r[0] for r in conn.execute(
+        "SELECT DISTINCT thumb_path FROM assets WHERE thumb_path IS NOT NULL AND thumb_path!=''"
+    ).fetchall()}
+    broken = {r["folder_id"]: dict(r) for r in conn.execute(
+        "SELECT * FROM folders"
+    ).fetchall() if not r["cover_thumb"] or r["cover_thumb"] not in asset_thumbs}
+    if not broken:
+        db.write(lambda c: c.execute(
+            "INSERT OR REPLACE INTO app_state(key,value,updated_at) "
+            "VALUES ('cover_backfill_v2','done',?)",
+            (db.now(),),
+        ))
         return
     # 1) 直属素材里挑最新的缩略图
     direct: dict[str, str] = {}
     for r in conn.execute(
             "SELECT folder_id, thumb_path FROM assets "
             "WHERE thumb_path IS NOT NULL AND thumb_path!='' ORDER BY updated_at").fetchall():
-        if r["folder_id"] in empty:
+        if r["folder_id"] in broken:
             direct[r["folder_id"]] = r["thumb_path"]
     # 2) 子级已有封面的，沿父链向上填空（深路径优先，越近的子级越先占坑）
-    rows = conn.execute("SELECT volume_id, rel_path, cover_thumb FROM folders").fetchall()
-    by_path = {(r["volume_id"], r["rel_path"]): (r["cover_thumb"] or "") for r in rows}
+    rows = conn.execute(
+        "SELECT volume_id,rel_path,cover_thumb FROM folders "
+        "ORDER BY volume_id,LENGTH(rel_path),rel_path"
+    ).fetchall()
+    by_path = {
+        (r["volume_id"], r["rel_path"]): (
+            r["cover_thumb"] if r["cover_thumb"] in asset_thumbs else ""
+        ) for r in rows
+    }
     fills: dict[str, str] = dict(direct)
-    for f in sorted(empty.values(), key=lambda x: len(x.get("rel_path") or ""), reverse=True):
+    for f in sorted(broken.values(), key=lambda x: len(x.get("rel_path") or ""), reverse=True):
+        key = (f["volume_id"], f["rel_path"])
         if f["folder_id"] in fills:
+            by_path[key] = fills[f["folder_id"]]
             continue
         rel = (f.get("rel_path") or "").strip("/")
         prefix = rel + "/" if rel else ""
@@ -156,39 +270,103 @@ def _backfill_covers():
                 break
         if best:
             fills[f["folder_id"]] = best
-    if fills:
-        def _w(c):
-            t = db.now()
-            for fid, cv in fills.items():
-                c.execute("UPDATE folders SET cover_thumb=?, updated_at=? WHERE folder_id=? "
-                          "AND (cover_thumb IS NULL OR cover_thumb='')", (cv, t, fid))
-        db.write(_w)
+            by_path[key] = best
+    def _w(c):
+        t = db.now()
+        for fid in broken:
+            c.execute("UPDATE folders SET cover_thumb=?, updated_at=? WHERE folder_id=?",
+                      (fills.get(fid, ""), t, fid))
+        c.execute(
+            "INSERT OR REPLACE INTO app_state(key,value,updated_at) "
+            "VALUES ('cover_backfill_v2','done',?)",
+            (t,),
+        )
+    db.write(_w)
+
+
+def _adaptive_ai_frame_extractor(src: Path, timestamps: list[float], out_dir: Path,
+                                 asset: dict) -> list[dict]:
+    """给长视频 AI 理解补帧；只读原素材，所有临时 JPG 随本次任务目录销毁。"""
+    cfg = get_cfg()
+    lut_name = thumbnails.effective_lut(asset)
+    lut_filter = thumbnails.lut_filter_for(lut_name)
+    max_px = max(512, min(int(getattr(cfg, "max_px", 1024) or 1024), 1600))
+    made: list[dict] = []
+    for index, ts in enumerate(timestamps):
+        dest = out_dir / f"frame-{index:02d}-{float(ts):.3f}.jpg"
+        if frames.export_jpg_capped(
+                src, asset.get("kind") or "video", lut_filter, dest,
+                ts=float(ts), max_px=max_px):
+            made.append({"path": dest, "ts": float(ts)})
+    return made
+
+
+def _startup_maintenance():
+    """不阻塞首屏的低优先级资料库维护。"""
+    try:
+        from app.media.storage import recover_stale
+        recover_stale()
+        C.cleanup_stale_pending()
+        C.expire_watching(90)
+    except Exception as exc:
+        print(f"[觅影] 后台维护稍后重试：{exc}", flush=True)
 
 
 @app.on_event("startup")
 def _startup():
+    from app.core.backup_bundle import apply_pending_restore
+    apply_pending_restore(get_cfg())
     _check_tls_bundle()
     db.init_db()
-    _backfill_covers()
     TG.seed_if_empty()
     TG.ensure_core_vocabulary()
-    C.expire_watching(90)   # 观察区只进不出会暗膨胀，90 天不再出现的自动清理
     scanner.register_all()
+    from app.scan import tagging as tagging_mod
+    tagging_mod.configure_frame_extractor(_adaptive_ai_frame_extractor)
+    semantic_service.register()
+    from app.export import reference_spec
+    reference_spec.register()
+    from app.maintenance import dji_cleanup
+    dji_cleanup.register()
+    from app.ai import reference_jobs
+    reference_jobs.register()
     tasks.MANAGER.start()
+    semantic_service.start_auto_index()
+    threading.Thread(
+        target=_startup_maintenance, name="miying-maintenance", daemon=True,
+    ).start()
     cfg = get_cfg()
     cfg.thumbs_dir.mkdir(parents=True, exist_ok=True)
     cfg.refimg_dir.mkdir(parents=True, exist_ok=True)
 
+@app.on_event("shutdown")
+def _shutdown_previews():
+    semantic_service.stop_auto_index()
+    # Release only decoders and memory owned by this service process.
+    from app.media.previews import clear
+    clear()
 
 @app.get("/")
 def index():
-    return FileResponse(WEB / "index.html")
+    return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/health")
-def health():
-    return {"ok": True, "app": "觅影", "version": APP_VERSION, "fts": db.FTS_OK,
-            "platform": osplat.PLATFORM, "file_manager": osplat.FILE_MANAGER}
+def health(request: Request = None):
+    cfg = get_cfg()
+    local = request is None or (request.client and request.client.host in _LOCAL_CLIENT_IPS)
+    capabilities = {"local": bool(local), "can_write": bool(local),
+                    "can_rate": bool(local or cfg.lan_write_access),
+                    "can_settings": bool(local), "can_export": bool(local)}
+    return {"ok": True, "app": "觅影", "version": APP_VERSION, "desktop_protocol": 2, "fts": db.FTS_OK,
+            "platform": osplat.PLATFORM, "file_manager": osplat.FILE_MANAGER,
+            "desktop": str(osplat.desktop_dir()),
+            "card_scrub_enabled": cfg.card_scrub_enabled,
+            "lightbox_sound_enabled": cfg.lightbox_sound_enabled,
+            "startup_welcome_enabled": cfg.startup_welcome_enabled,
+            "semantic_search_enabled": cfg.semantic_search_enabled,
+            "ui_layout": cfg.ui_layout, "ui_theme": cfg.ui_theme,
+            "capabilities": capabilities}
 
 
 _BRAND_TAMPERED: bool | None = None   # 启动后首次访问时算一次，进程内缓存
@@ -212,6 +390,14 @@ def api_brand():
     return {"brand": brand_mod.merged_brand(external), "version": APP_VERSION,
             "changelog": changelog, "tampered": _BRAND_TAMPERED,
             "download_page": brand_mod.DOWNLOAD_PAGE}
+
+
+@app.get("/api/changelog")
+def api_changelog():
+    """The complete local release history; reading it never checks the network."""
+    path = Path(__file__).resolve().parent / "CHANGELOG.md"
+    return {"version": APP_VERSION,
+            "changelog": path.read_text(encoding="utf-8") if path.exists() else "暂无更新记录"}
 
 
 def _fetch_version_info() -> dict:
@@ -280,17 +466,23 @@ def _path_allowed(p: Path) -> bool:
 def _root_cards() -> list[dict]:
     """根目录页的卡片：mac=/Volumes 各盘；Windows=各盘符（卷标显示名）。都追加桌面。"""
     roots = []
+
+    def append_visible(path: Path) -> None:
+        card = _fs_card(str(path), scan_counts=False)
+        if not card.get("hidden"):
+            roots.append(card)
+
     if osplat.IS_WIN:
         for p in osplat.win_drives():
             try:
-                roots.append(_fs_card(str(p), scan_counts=False))
+                append_visible(p)
             except OSError:
                 continue
     else:
         vroot = Path("/Volumes")
         if vroot.exists():
             for p in sorted(vroot.iterdir()):
-                if not p.is_dir() or p.name.startswith("."):
+                if not p.is_dir() or p.name.startswith(".") or fmod.is_ignored_library(p):
                     continue
                 try:
                     if p.resolve() == Path("/"):
@@ -299,52 +491,119 @@ def _root_cards() -> list[dict]:
                     pass
                 if p.name == "Macintosh HD":
                     continue
-                roots.append(_fs_card(str(p), scan_counts=False))
+                append_visible(p)
     desktop = Path.home() / "Desktop"
     if not desktop.exists() and osplat.IS_WIN:
         onedrive = Path.home() / "OneDrive" / "Desktop"   # OneDrive 重定向桌面（Win11 常见）
         if onedrive.exists():
             desktop = onedrive
     if desktop.exists():
-        roots.append(_fs_card(str(desktop), scan_counts=False))
+        append_visible(desktop)
     return roots
 
 
+def _fs_asset_page(folder_id: str, media: str, limit: int, offset: int) -> tuple[list[str], int, dict]:
+    """Return one filtered folder page plus stable all/image/video counts."""
+    media = (media or "all").strip().lower()
+    groups = {"image": fmod.IMAGE_KINDS, "video": fmod.VIDEO_KINDS}
+    if media not in {"all", *groups}:
+        raise HTTPException(400, "media 只支持 all / image / video")
+    conn = db.connect()
+    summary = conn.execute(
+        "SELECT COUNT(*) total,"
+        f" COALESCE(SUM(kind IN ({','.join('?' * len(fmod.IMAGE_KINDS))})),0) image_n,"
+        f" COALESCE(SUM(kind IN ({','.join('?' * len(fmod.VIDEO_KINDS))})),0) video_n"
+        " FROM assets WHERE folder_id=?",
+        [*sorted(fmod.IMAGE_KINDS), *sorted(fmod.VIDEO_KINDS), folder_id],
+    ).fetchone()
+    counts = {
+        "all": int(summary["total"] or 0),
+        "image": int(summary["image_n"] or 0),
+        "video": int(summary["video_n"] or 0),
+    }
+    where = "folder_id=?"
+    args: list = [folder_id]
+    if media != "all":
+        kinds = sorted(groups[media])
+        where += f" AND kind IN ({','.join('?' * len(kinds))})"
+        args.extend(kinds)
+    ids = [r[0] for r in conn.execute(
+        f"SELECT asset_id FROM assets WHERE {where} "
+        "ORDER BY name COLLATE NOCASE LIMIT ? OFFSET ?",
+        [*args, limit, offset],
+    ).fetchall()]
+    return ids, counts[media], counts
+
+
 @app.get("/api/fs")
-def api_fs(dir: str = Query("")):
-    if not dir or (not osplat.IS_WIN and Path(dir).resolve() == Path("/")):
-        return {"dir": "", "crumbs": [], "roots": _root_cards(), "subdirs": [], "assets": [], "direct_media": 0}
+def api_fs(dir: str = Query(""), limit: int = Query(240), offset: int = Query(0),
+           media: str = "all"):
+    limit = max(1, min(int(limit), 500))
+    offset = max(0, int(offset))
+    media = (media or "all").strip().lower()
+    if media not in {"all", "image", "video"}:
+        raise HTTPException(400, "media 只支持 all / image / video")
+    resolved = Path(dir).resolve() if dir and not osplat.IS_WIN else None
+    # macOS 的 /Volumes 只是各挂载卷的系统容器；把它作为普通文件夹浏览时，
+    # 子项会被错误地套用容器所在卷的身份，导致与素材库主页的封面/入库状态不一致。
+    # 因此 /Volumes 与 / 一样都规范为“外挂硬盘 / 桌面入口”主页。
+    is_library_root = (
+        not dir
+        or (resolved == Path("/") if resolved is not None else False)
+        or (osplat.IS_MAC and resolved == Path("/Volumes"))
+    )
+    if is_library_root:
+        return {"dir": "", "crumbs": [], "roots": _root_cards(), "subdirs": [], "assets": [],
+                "asset_total": 0, "kind_counts": {"all": 0, "image": 0, "video": 0},
+                "limit": limit, "offset": offset, "direct_media": 0}
 
     base = Path(dir)
     if not _path_allowed(base):
         raise HTTPException(403, "该路径不在允许浏览的范围（仅各硬盘/盘符和用户目录）")
+    if fmod.is_ignored_library(base):
+        raise HTTPException(404, "工程资料库包不会作为素材浏览或入库")
     if not base.exists():
         raise HTTPException(404, "路径不存在")
     info = volumes.peek(dir)
     vid, rel = info["volume_id"], info["rel_path"]
+    if folders.is_hidden_path(vid, rel):
+        raise HTTPException(404, "该硬盘或文件夹已在觅影中隐藏")
+    f = folders.get_by_path(vid, rel)
+    if offset and f:
+        ids, total, counts = _fs_asset_page(f["folder_id"], media, limit, offset)
+        return {"dir": dir, "assets": _cards(A.get_many(ids)), "asset_total": total,
+                "kind_counts": counts,
+                "limit": limit, "offset": offset, "volume_id": vid, "rel_path": rel}
     entries, direct_media = [], 0
+    snapshot = None
     try:
-        for e in sorted(base.iterdir(), key=lambda x: x.name.lower()):
+        snapshot = fmod.directory_snapshot(base)
+        for e in sorted(snapshot.directories, key=lambda x: x.name.lower()):
             if osplat.should_skip_name(e.name):
                 continue
-            if e.is_dir():
-                if e.suffix.lower() in fmod.PKG_EXT:
-                    direct_media += 1
-                else:
-                    entries.append((e.name, str(e), f"{rel}/{e.name}".strip("/")))
-            elif fmod.is_media(e):
-                direct_media += 1
+            if fmod.is_ignored_library(e):
+                continue
+            entries.append((e.name, str(e), f"{rel}/{e.name}".strip("/")))
+        direct_media = sum(fmod.is_media(e) and not osplat.should_skip_name(e.name)
+                           for e in snapshot.files)
     except OSError:
         pass
     subdirs = _fs_cards_batch(vid, entries)   # 1-3：50 个子文件夹 ≤3 条查询（旧实现≈每卡 4-5 条）
 
     if direct_media:
-        _index_current_layer(base, vid, rel)
+        _index_current_layer(base, vid, rel, snapshot=snapshot)
     f = folders.get_by_path(vid, rel)
-    cards = _cards(A.in_folder(f["folder_id"])) if f else []
+    total = 0
+    counts = {"all": 0, "image": 0, "video": 0}
+    cards = []
+    if f:
+        ids, total, counts = _fs_asset_page(f["folder_id"], media, limit, offset)
+        cards = _cards(A.get_many(ids))
     return {"dir": dir, "crumbs": _fs_crumbs(dir), "subdirs": subdirs, "assets": cards,
+            "asset_total": total, "kind_counts": counts, "limit": limit, "offset": offset,
             "direct_media": direct_media, "imported": bool(f),
-            "folder": f and {**f, "tags_resolved": _resolve_folder(f)},
+            "folder": f and {**f, **saved_previews.folder_fields(f, registered_now=snapshot is not None), "tags_resolved": _resolve_folder(f),
+                              "tagging_progress": tagging_state.progress(f, registered_now=snapshot is not None)},
             "volume_id": vid, "rel_path": rel}
 
 
@@ -391,15 +650,50 @@ def _choose_folder(prompt: str):
     except osplat.DialogCancelled as e:
         raise HTTPException(409, str(e))
     except osplat.DialogUnsupported as e:
-        raise HTTPException(409, f"当前系统不支持系统选择：{e}")
+        # 取消和“不支持系统对话框”必须能被前端区分：取消就安静结束，只有
+        # 系统确实不支持时才回退到手动路径输入。
+        raise HTTPException(501, f"当前系统不支持系统选择：{e}")
 
 
 # ── Search / facets ─────────────────────────────────────────────────────
+def _search_facets(payload: dict, base: dict | None = None) -> dict:
+    """Merge the visible media selector into search facets.
+
+    ``media`` stays outside the tag facet UI, but belongs in the same SQL
+    candidate query so totals, pagination, semantic search and AI search all
+    observe the exact same image/video boundary.
+    """
+    raw = base if base is not None else payload.get("facets")
+    facets = dict(raw) if isinstance(raw, dict) else {}
+    media = str(payload.get("media") or "all").strip().lower()
+    if media not in {"all", "image", "video"}:
+        raise HTTPException(400, "media 只支持 all / image / video")
+    if media == "all":
+        facets.pop("media", None)
+    else:
+        facets["media"] = [media]
+    return facets
+
+
 @app.post("/api/search")
 def api_search(payload: dict = Body(default={})):
+    facets = _search_facets(payload)
+    if payload.get("hybrid"):
+        result = semantic_service.hybrid_search(
+            payload.get("q", ""), facets=facets, scope=payload.get("scope"),
+            limit=1 if payload.get("facets_only") else int(payload.get("limit", 200)),
+            offset=0 if payload.get("facets_only") else int(payload.get("offset", 0)),
+            sort=payload.get("sort") or "default",
+            with_facets=True if payload.get("facets_only") else payload.get("with_facets", True),
+        )
+        if payload.get("facets_only"):
+            return {key: value for key, value in result.items() if key != "assets"}
+        return result
+    if payload.get("facets_only"):
+        return S.search_facets(payload.get("q", ""), facets, payload.get("scope"))
     return S.search(
         query=payload.get("q", ""),
-        facets=payload.get("facets", {}),
+        facets=facets,
         scope=payload.get("scope"),
         limit=int(payload.get("limit", 200)),
         offset=int(payload.get("offset", 0)),
@@ -408,138 +702,74 @@ def api_search(payload: dict = Body(default={})):
     )
 
 
-def _resolve_scope_hint(hint: str):
-    """把模型给的范围提示（文件夹名/路径片段/绝对路径）解析成 {volume_id, rel_path, label}。
-    返回 (best, 其余候选数)。"""
-    hint = (hint or "").strip()
-    if not hint:
-        return None, 0
-    vols = {v["volume_id"]: v for v in volumes.list_volumes()}
-
-    def label_of(vid: str, rel: str) -> str:
-        v = vols.get(vid, {})
-        vol_name = v.get("display_name") or v.get("name") or "?"
-        return f"{vol_name}/{rel}" if rel else vol_name
-
-    if hint.startswith("/"):
-        info = volumes.peek(hint)
-        f = folders.get_by_path(info["volume_id"], info["rel_path"])
-        if f:
-            return {"volume_id": f["volume_id"], "rel_path": f["rel_path"],
-                    "label": label_of(f["volume_id"], f["rel_path"])}, 0
-        return None, 0
-    norm = hint.strip("/").casefold()
-    matches = []
-    for r in db.connect().execute("SELECT volume_id, rel_path, name FROM folders WHERE hidden=0").fetchall():
-        nm = (r["name"] or "").casefold()
-        rel = (r["rel_path"] or "").casefold()
-        vol_nm = ((vols.get(r["volume_id"]) or {}).get("display_name")
-                  or (vols.get(r["volume_id"]) or {}).get("name") or "").casefold()
-        if norm in nm or norm in rel or (not r["rel_path"] and norm in vol_nm):
-            matches.append(dict(r))
-    if not matches:
-        return None, 0
-    matches.sort(key=lambda m: (
-        0 if (vols.get(m["volume_id"]) or {}).get("online") else 1,   # 在线卷优先（离线卷导不出）
-        0 if (m["name"] or "").casefold() == norm else 1,
-        len(m["rel_path"] or ""),
-    ))
-    best = matches[0]
-    return {"volume_id": best["volume_id"], "rel_path": best["rel_path"],
-            "label": label_of(best["volume_id"], best["rel_path"]),
-            "online": bool((vols.get(best["volume_id"]) or {}).get("online"))}, len(matches) - 1
-
-
-def _ai_match_ids(tag_ids: list[str], keywords: str, scope: dict | None) -> list[str]:
-    """按 标签∩关键词∩范围 取全部命中 id（不分页、不水合，给导出用）。"""
-    base = S._scope_asset_ids(scope)
-    for tid in tag_ids:
-        s = S._ids_with("tag", tid)
-        base = s if base is None else base & s
-    qids, _deg = S._query_asset_ids(keywords)
-    if qids is not None:
-        base = qids if base is None else base & qids
-    if base is None:
-        base = {r[0] for r in db.connect().execute("SELECT asset_id FROM assets").fetchall()}
-    return S._order(list(base))
+@app.post("/api/search/selection")
+def api_search_selection(payload: dict = Body(default={})):
+    """Return the exact IDs matching a search, independent of loaded UI pages."""
+    facets = _search_facets(payload)
+    query = str(payload.get("q") or "").strip()
+    scope = payload.get("scope")
+    sort = payload.get("sort") or "default"
+    if payload.get("hybrid") and query:
+        result = semantic_service.hybrid_search(
+            query, facets=facets, scope=scope, limit=1, sort=sort,
+            with_facets=False, include_ids=True,
+        )
+        ids = result["asset_ids"]
+    else:
+        ids = S.ordered_ids(query, facets, scope)
+        if sort not in ("", "default", "relevance"):
+            ids = S._order(ids, sort)
+    return {"asset_ids": ids, "total": len(ids)}
 
 
 @app.post("/api/ai_search")
 def api_ai_search(payload: dict = Body(...)):
-    """AI 自然语言指令：解析成 动作+范围+标签组合+关键词 → 搜索结果 + 动作提议。
-    安全：这里只解析与搜索（只读）；导出动作只是"提议"，由用户在前端确认后走 /api/ai_export。"""
+    """把本次自然语言查询转换为可见标签和关键词，再执行只读搜索。
+
+    不继承上一轮条件，不解析导出动作。范围只接受前端显式范围选择器传来的
+    ``scope``，避免模型猜测或历史状态把结果悄悄限制在别处。
+    """
     q = (payload.get("q") or "").strip()
     if not q:
         raise HTTPException(400, "说一句你要找什么")
     from app.scan import tagging as tagging_mod
-    base_ids = [x for x in (payload.get("base_tag_ids") or []) if TG.get(x)]
-    selected = [TG.get(x)["name"] for x in base_ids]
-    res = vision.parse_command(q, tagging_mod._tag_library(), get_cfg(), selected=selected)
+    use_hybrid = bool(payload.get("hybrid"))
+    search_fn = semantic_service.hybrid_search if use_hybrid else S.search
+    scope_in = payload.get("scope")
+    scope_q = None
+    if isinstance(scope_in, dict) and scope_in.get("volume_id"):
+        scope_q = {"volume_id": scope_in["volume_id"],
+                   "rel_path": str(scope_in.get("rel_path") or "")}
+    # 前台 AI 搜索必须在可感知的时间内结束；批量打标仍使用模型配置里的长超时。
+    res = vision.parse_command(
+        q, tagging_mod._tag_library(), config_for('search'), timeout=12,
+    )
     if not res.get("ok"):
         # 降级：模型不可用不再 500/400，自动回退普通关键词搜索，前端按 degraded 提示
-        out = S.search(query=q, facets={"tag": base_ids} if base_ids else {},
-                       limit=int(payload.get("limit", 120)), sort=payload.get("sort") or "default",
-                       with_facets=True)
+        out = search_fn(query=q, facets=_search_facets(payload, {}), scope=scope_q,
+                        limit=int(payload.get("limit", 120)), sort=payload.get("sort") or "default",
+                        with_facets=True)
         out["degraded"] = True
         out["degraded_reason"] = res.get("error") or "AI 解析失败"
-        out["parsed"] = {"action": "search", "tag_ids": base_ids, "tags": selected,
-                         "keywords": q, "note": "", "scope": None, "scope_alternates": 0,
-                         "export": {"type": "original", "target": ""}, "model": None}
+        out["parsed"] = {"tag_ids": [], "tags": [], "keywords": q,
+                         "note": "", "model": None}
         return out
     obj = res.get("json") or {}
-    ids = list(base_ids)
+    ids = []
     for nm in obj.get("tags") or []:
         t = TG.get_by_name(str(nm))
         if t and t["id"] not in ids:
             ids.append(t["id"])
     kw = str(obj.get("keywords") or "").strip()
-    # 范围：模型解析的优先；没有就沿用追问带来的上一轮范围
-    scope, scope_alts = _resolve_scope_hint(obj.get("scope") or "")
-    if scope is None and isinstance(payload.get("scope"), dict) and payload["scope"].get("volume_id"):
-        prev = payload["scope"]
-        scope = {"volume_id": prev.get("volume_id"), "rel_path": prev.get("rel_path") or "",
-                 "label": prev.get("label") or ""}
-        scope_alts = 0
-    scope_q = {"volume_id": scope["volume_id"], "rel_path": scope["rel_path"]} if scope else None
-    out = S.search(query=kw, facets={"tag": ids} if ids else {}, scope=scope_q,
-                   limit=int(payload.get("limit", 120)), sort=payload.get("sort") or "default",
-                   with_facets=True)
-    exp = obj.get("export") or {}
-    out["parsed"] = {"action": obj.get("action") or "search",
-                     "tag_ids": ids, "tags": [(TG.get(i) or {}).get("name") for i in ids],
+    out = search_fn(query=kw, facets=_search_facets(
+                        payload, {"tag": ids} if ids else {}),
+                    scope=scope_q,
+                    limit=int(payload.get("limit", 120)), sort=payload.get("sort") or "default",
+                    with_facets=True)
+    out["parsed"] = {"tag_ids": ids, "tags": [(TG.get(i) or {}).get("name") for i in ids],
                      "keywords": kw, "note": obj.get("note") or "",
-                     "scope": scope, "scope_alternates": scope_alts,
-                     "export": {"type": exp.get("type") or "original", "target": exp.get("target") or ""},
                      "model": res.get("model")}
     return out
-
-
-@app.post("/api/ai_export")
-def api_ai_export(payload: dict = Body(...)):
-    """AI 指令的执行步：只会"导出=复制"。动作白名单到此为止——这个接口底层是
-    export.start_export（shutil.copy2 / 重渲染到目标目录），对原始素材零写入；
-    AI 层不存在任何能移动/删除/改写原素材的通道。"""
-    etype = (payload.get("type") or "original").strip()
-    if etype not in ("original", "image", "manifest"):
-        raise HTTPException(400, "不支持的导出方式")
-    target = os.path.expanduser((payload.get("target") or "").strip())
-    if not target or not os.path.isabs(target):
-        raise HTTPException(400, "请给出导出目标文件夹（绝对路径）")
-    if not _path_allowed(Path(target)):
-        raise HTTPException(403, "导出目标只能在硬盘/盘符或用户目录里（拒绝系统目录）")
-    tag_ids = [x for x in (payload.get("tag_ids") or []) if TG.get(x)]
-    kw = (payload.get("keywords") or "").strip()
-    scope_in = payload.get("scope") or None
-    scope_q = None
-    if isinstance(scope_in, dict) and scope_in.get("volume_id"):
-        scope_q = {"volume_id": scope_in["volume_id"], "rel_path": scope_in.get("rel_path") or ""}
-    ids = _ai_match_ids(tag_ids, kw, scope_q)
-    if not ids:
-        raise HTTPException(400, "没有命中素材")
-    if len(ids) > 5000:
-        raise HTTPException(400, f"命中 {len(ids)} 条太多了，请先收窄条件再导出")
-    options = {"format": payload.get("format") or "json"} if etype == "manifest" else {}
-    return export.start_export(etype, ids, target, options)
 
 
 @app.get("/api/duplicates")
@@ -556,17 +786,18 @@ def api_duplicates(limit: int = Query(80), include_ignored: int = Query(0)):
         groups = [g for g in groups if g["content_id"] in ignored][:limit]
     else:
         groups = [g for g in groups if g["content_id"] not in ignored][:limit]
-    vols = {v["volume_id"]: v for v in volumes.list_volumes()}
+    group_assets = {g['content_id']: A.find_by_content(g['content_id']) for g in groups}
+    vols = volumes.registered_many(a['volume_id'] for rows in group_assets.values() for a in rows)
     out = []
     for g in groups:
         items = []
-        for a in A.find_by_content(g["content_id"]):
+        for a in group_assets[g['content_id']]:
             vol = vols.get(a["volume_id"], {})
             items.append({"asset_id": a["asset_id"], "name": a["name"], "kind": a["kind"],
                           "thumb": a.get("thumb_path") or "", "size": a.get("size") or 0,
                           "score": a.get("score") or 0, "rel_path": a["rel_path"],
                           "volume": vol.get("display_name") or vol.get("name") or "",
-                          "online": bool(vol.get("online"))})
+                          "source_state": "unknown", "online": None})
         out.append({"content_id": g["content_id"], "count": g["n"], "items": items})
     no_fp = conn.execute("SELECT COUNT(*) FROM assets WHERE content_id IS NULL OR content_id=''").fetchone()[0]
     total = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
@@ -595,9 +826,7 @@ def api_duplicates_ignore(payload: dict = Body(...)):
 @app.get("/api/facets")
 def api_facets(volume_id: str = Query(None), rel_path: str = Query("")):
     scope = {"volume_id": volume_id, "rel_path": rel_path} if (volume_id or rel_path) else None
-    ids = list(S._scope_asset_ids(scope) or set()) if scope else \
-        [r[0] for r in db.connect().execute("SELECT asset_id FROM assets").fetchall()]
-    return {"facets": S.facet_counts(ids), "total": len(ids)}
+    return S.facets_for_scope(scope)
 
 
 # ── Tags / categories ───────────────────────────────────────────────────
@@ -641,11 +870,25 @@ async def api_tags_import(request: Request, mode: str = Query("merge")):
         raise HTTPException(400, "mode 只能是 merge 或 replace")
     if mode == "replace" and tasks.snapshot()["active"]:
         raise HTTPException(409, "有任务正在运行，请先取消全部任务再替换标签库")
-    raw = await request.body()
+    max_bytes = 50 * 1024 * 1024
+    try:
+        announced = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        announced = 0
+    if announced > max_bytes:
+        raise HTTPException(413, "标签库导入文件不能超过 50 MB")
+    raw_buf = bytearray()
+    async for chunk in request.stream():
+        raw_buf.extend(chunk)
+        if len(raw_buf) > max_bytes:
+            raise HTTPException(413, "标签库导入文件不能超过 50 MB")
+    raw = bytes(raw_buf)
     if not raw:
         raise HTTPException(400, "空文件")
     try:
-        return tag_io.import_blob(raw, mode=mode)
+        result = tag_io.import_blob(raw, mode=mode)
+        _audit("tags_import", mode=mode, bytes=len(raw))
+        return result
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     except OSError as exc:
@@ -654,8 +897,11 @@ async def api_tags_import(request: Request, mode: str = Query("merge")):
 
 @app.post("/api/tags")
 def api_tag_create(payload: dict = Body(...)):
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "标签名不能为空")
     try:
-        tag = TG.add(payload["name"], payload.get("category"), category_id=payload.get("category_id"),
+        tag = TG.add(name, payload.get("category"), category_id=payload.get("category_id"),
                      aliases=payload.get("aliases"), note=payload.get("note"), ref_images=payload.get("ref_images"),
                      reuse_existing=False)
     except ValueError as exc:
@@ -677,16 +923,20 @@ def api_tag_update(tid: str, payload: dict = Body(...)):
 
 @app.delete("/api/tag/{tid}")
 def api_tag_delete(tid: str):
+    old = TG.get(tid)
     _tags_backup("delete")
     TG.delete(tid)
-    inheritance.rebuild_all()
+    _audit("tag_delete", tag_id=tid, name=(old or {}).get("name"))
     return {"ok": True}
 
 
 @app.post("/api/tag/{tid}/alias")
 def api_tag_alias(tid: str, payload: dict = Body(...)):
+    alias = str(payload.get("alias") or "").strip()
+    if not alias:
+        raise HTTPException(400, "别名不能为空")
     try:
-        TG.add_alias(tid, payload["alias"])
+        TG.add_alias(tid, alias)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     return _tag_with_refs(TG.get(tid))
@@ -699,7 +949,9 @@ def api_tag_merge(tid: str, payload: dict = Body(...)):
         raise HTTPException(400, "目标标签为空")
     _tags_backup("merge")
     try:
-        return TG.merge(tid, target_id)
+        result = TG.merge(tid, target_id)
+        _audit("tag_merge", source_id=tid, target_id=target_id)
+        return result
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
@@ -713,7 +965,13 @@ def api_tag_merge_suggestions(status: str = Query("pending")):
 def api_tag_merge_suggestions_generate(payload: dict = Body(default={})):
     tags = TG.list_(include_disabled=False)
     mode = (payload.get("mode") or "normal").strip().lower()
-    cfg = get_cfg()
+    from app.ai.connections import config_for
+    try:
+        cfg = config_for('search')
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if payload.get('model') and payload['model'] != cfg.model:
+        raise HTTPException(400, '请在设置中选择搜索理解／标签整理使用的已保存模型')
     failed_batches = 0
     category = (payload.get("category") or "").strip()
     append = bool(payload.get("append"))
@@ -727,7 +985,7 @@ def api_tag_merge_suggestions_generate(payload: dict = Body(default={})):
             saved = {"ok": True, "count": 0} if append else TM.replace_pending([], model=None)
             return {**saved, "model": None, "mode": "deep", "category": category,
                     "calls": 0, "failed_batches": 0, "suggestions": TM.list_()}
-        res = vision.suggest_tag_merges(cat_tags, cfg, model=payload.get("model"), max_suggestions=60)
+        res = vision.suggest_tag_merges(cat_tags, cfg, model=cfg.model, max_suggestions=60)
         if not res.get("ok"):
             raise HTTPException(400, res.get("error") or "AI 整理失败")
         items = _resolve_tag_merge_suggestions(tags, (res.get("json") or {}).get("suggestions") or [],
@@ -745,7 +1003,7 @@ def api_tag_merge_suggestions_generate(payload: dict = Body(default={})):
         for cat_tags in by_cat.values():
             if len(cat_tags) < 2:
                 continue
-            res = vision.suggest_tag_merges(cat_tags, cfg, model=payload.get("model"), max_suggestions=60)
+            res = vision.suggest_tag_merges(cat_tags, cfg, model=cfg.model, max_suggestions=60)
             calls += 1
             model = res.get("model") or model
             if not res.get("ok"):
@@ -758,7 +1016,7 @@ def api_tag_merge_suggestions_generate(payload: dict = Body(default={})):
             raise HTTPException(400, f"AI 整理失败（{failed_batches} 批全部出错）：{last_err or ''}")
         items = _resolve_tag_merge_suggestions(tags, raw, min_confidence=0.62, limit=160)
     else:
-        res = vision.suggest_tag_merges(tags, cfg, model=payload.get("model"), max_suggestions=100)
+        res = vision.suggest_tag_merges(tags, cfg, model=cfg.model, max_suggestions=100)
         calls = 1
         model = res.get("model")
         if not res.get("ok"):
@@ -789,13 +1047,19 @@ def api_tag_merge_suggestion_reject(sid: str):
 
 @app.post("/api/tag/{tid}/ref_asset")
 def api_tag_ref_asset(tid: str, payload: dict = Body(...)):
-    TG.set_ref_asset(tid, payload["asset_id"], payload.get("on", True))
+    asset_id = str(payload.get("asset_id") or "").strip()
+    if not asset_id:
+        raise HTTPException(400, "参考素材不能为空")
+    TG.set_ref_asset(tid, asset_id, payload.get("on", True))
     return _tag_with_refs(TG.get(tid))
 
 
 @app.post("/api/tag/{tid}/ref_file")
 def api_tag_ref_file(tid: str, payload: dict = Body(...)):
-    src = Path(payload["path"]).expanduser()
+    raw_path = str(payload.get("path") or "").strip()
+    if not raw_path:
+        raise HTTPException(400, "参考图路径不能为空")
+    src = Path(raw_path).expanduser()
     if src.suffix.lower() not in tag_io._REF_IMG_EXTS:
         raise HTTPException(400, "参考图只接受图片文件（jpg/png/webp/gif/bmp/heic）")
     if not _path_allowed(src):
@@ -818,7 +1082,10 @@ def api_tag_ref_remove(tid: str, payload: dict = Body(...)):
 
 @app.post("/api/categories")
 def api_category_create(payload: dict = Body(...)):
-    cid = TG.ensure_category(payload["name"], payload.get("color"))
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "类目名称不能为空")
+    cid = TG.ensure_category(name, payload.get("color"))
     return {"category": next(c for c in TG.list_categories() if c["id"] == cid)}
 
 
@@ -911,38 +1178,80 @@ def api_asset_fine(aid: str):
     a = A.get(aid)
     if not a:
         raise HTTPException(404, "素材不存在")
-    if not a.get("thumb_path"):
-        raise HTTPException(400, "这个素材没有缩略图，请先生图")
-    return scanner.fine_tag(a["volume_id"], asset_ids=[aid])
+    return scanner.organize_assets([aid], reanalyze=True)
 
 
-def _render_frame(a: dict, src: Path, dest: Path) -> bool:
-    """按缩略图同款逻辑抽原分辨率代表帧（含 LUT/rep_ts），单张下载和批量 zip 共用。"""
+def _render_frame(a: dict, src: Path, dest: Path,
+                  ts: float | None = None, preset: str = "original") -> bool:
+    """按缩略图同款逻辑抽代表帧（含 LUT），单张下载/批量 zip/大图导帧共用。
+    ts=None → 用 rep_ts（封面帧）；给了 ts（大图里暂停的那一刻）→ 抽那一帧。
+    preset="jpg4k" → 长边 ≤3840 的 JPG（喂 AI 直接用）。"""
     eff_lut = thumbnails.effective_lut(a)
     lut_filter = thumbnails.lut_filter_for(eff_lut)
     facts = a.get("facts") or {}
-    rep_ts = facts.get("rep_ts") if a["kind"] in ("video", "film", "red") else None
-    return frames.extract_fullres(src, a["kind"], lut_filter, dest, ts=rep_ts)
+    if a["kind"] in ("video", "film", "red"):
+        if ts is None:
+            ts = facts.get("export_ts")
+    else:
+        ts = None
+    if preset == "jpg4k":
+        return frames.export_jpg_capped(src, a["kind"], lut_filter, dest, ts=ts)
+    return frames.extract_fullres(src, a["kind"], lut_filter, dest, ts=ts)
+
+
+def _frame_preset(value: object) -> str:
+    """下载接口只接受明确的两种帧规格，避免拼写错误静默退回超大原图。"""
+    preset = str(value or "original").strip().lower()
+    if preset not in {"jpg4k", "original"}:
+        raise HTTPException(400, "图片规格无效，只支持 jpg4k 或 original")
+    return preset
+
+
+def _unique_path(folder: Path, name: str) -> Path:
+    """目标已存在则自动加 _1/_2… 后缀，绝不覆盖用户桌面上的文件。"""
+    dst = folder / name
+    if not dst.exists():
+        return dst
+    stem, suf = dst.stem, dst.suffix
+    i = 1
+    while True:
+        cand = folder / f"{stem}_{i}{suf}"
+        if not cand.exists():
+            return cand
+        i += 1
 
 
 @app.get("/api/asset/{aid}/download")
-def api_asset_download(aid: str):
+def api_asset_download(aid: str, to: str = Query(""),
+                       ts: float | None = Query(None), preset: str = Query("original")):
+    """单张帧下载。默认代表帧（rep_ts）流式下载；to=desktop → 直接写到桌面，
+    免掉窗口壳每次弹「另存为」。ts= 大图里暂停的时间点（导出这一帧）；
+    preset=jpg4k → ≤4K 的 JPG。"""
+    preset = _frame_preset(preset)
     a = A.get(aid)
     if not a:
         raise HTTPException(404, "素材不存在")
     src = volumes.abspath(a)
     if src is None or not src.exists():
         raise HTTPException(409, "原文件离线或已删除")
+    stem = Path(a["name"]).stem
+    fname = f"{stem}_{ts:.2f}s.jpg" if ts is not None else f"{stem}.jpg"
+    if to == "desktop":
+        folder = osplat.desktop_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = _unique_path(folder, fname)
+        if not _render_frame(a, src, dest, ts=ts, preset=preset):
+            raise HTTPException(500, "抽帧生成失败")
+        return {"ok": True, "path": str(dest), "filename": dest.name}
     cfg = get_cfg()
     out_dir = cfg.out_dir / "downloads"
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / f"{aid}_frame.jpg"
-    if not _render_frame(a, src, dest):
+    if not _render_frame(a, src, dest, ts=ts, preset=preset):
         raise HTTPException(500, "抽帧下载生成失败")
-    filename = f"{Path(a['name']).stem}.jpg"
     return FileResponse(
         str(dest),
-        filename=filename,
+        filename=fname,
         media_type="image/jpeg",
         background=BackgroundTask(lambda p=dest: p.exists() and p.unlink()),
     )
@@ -950,14 +1259,43 @@ def api_asset_download(aid: str):
 
 @app.post("/api/assets/download_zip")
 def api_assets_download_zip(payload: dict = Body(...)):
-    """批量下载代表帧打 zip（≤40 个，同步生成；更多请走导出队列）。"""
+    """批量下载代表帧（≤40 个，同步生成；更多请走导出队列）。
+    默认打 zip 流式下载（浏览器/手机）；payload.to=desktop → 直接在桌面建一个
+    「觅影帧_时间戳」文件夹放散帧（不用解压，拖进 AI/剪辑就能用）。
+    payload.preset 可选 jpg4k / original；工具栏会明确传 jpg4k。"""
     import time as _time
     import zipfile
+    preset = _frame_preset(payload.get("preset", "original"))
     ids = _expand_asset_targets(payload)
     if not ids:
         raise HTTPException(400, "没有选中素材（未导入的文件夹请先快扫）")
     if len(ids) > 40:
-        raise HTTPException(400, f"共 {len(ids)} 个素材，zip 一次最多 40 个；更多请用「导出 → 图片/帧」")
+        raise HTTPException(400, f"共 {len(ids)} 个素材，一次最多 40 帧；更多请用「导出 → 图片/帧」")
+    if payload.get("to") == "desktop":
+        desk = osplat.desktop_dir()
+        desk.mkdir(parents=True, exist_ok=True)
+        folder = _unique_path(desk, f"觅影帧_{_time.strftime('%Y%m%d_%H%M%S')}")
+        folder.mkdir(parents=True, exist_ok=True)
+        done = failed = 0
+        for aid in ids:
+            a = A.get(aid)
+            src = volumes.abspath(a) if a else None
+            if not a or src is None or not src.exists():
+                failed += 1
+                continue
+            dest = _unique_path(folder, f"{Path(a['name']).stem}.jpg")
+            if _render_frame(a, src, dest, preset=preset):
+                done += 1
+            else:
+                failed += 1
+        if not done:
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+            raise HTTPException(500, "全部素材抽帧失败（离线或不可解码）")
+        return {"ok": True, "path": str(folder), "filename": folder.name,
+                "done": done, "failed": failed}
     cfg = get_cfg()
     out_dir = cfg.out_dir / "downloads"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -971,7 +1309,7 @@ def api_assets_download_zip(payload: dict = Body(...)):
                 failed += 1
                 continue
             tmp = out_dir / f"{aid}_frame.jpg"
-            if not _render_frame(a, src, tmp):
+            if not _render_frame(a, src, tmp, preset=preset):
                 failed += 1
                 continue
             stem = Path(a["name"]).stem
@@ -1006,6 +1344,8 @@ def _clear_candidates(aid: str):
     d = _CAND_DIR / aid
     if d.exists():
         shutil.rmtree(d, ignore_errors=True)
+    from app.media.previews import release
+    release(f'candidates-{aid}', purge=True)
 
 
 @app.get("/api/asset/{aid}/frame_candidates")
@@ -1025,20 +1365,11 @@ def api_frame_candidates(aid: str, n: int = 12):
     if not dur or dur <= 0:
         raise HTTPException(409, "读不到视频时长，换帧不可用")
     n = max(3, min(int(n), 24))
-    lf = thumbnails.lut_filter_for(thumbnails.effective_lut(a))
     _clear_candidates(aid)
-    cdir = _CAND_DIR / aid
-    cdir.mkdir(parents=True, exist_ok=True)
-    px = get_cfg().thumb_max_px
     cands = []
     for i in range(n):
-        ts = round(float(dur) * (i + 1) / (n + 1), 3)   # 均匀铺开，跳过首尾
-        dest = cdir / f"{i}.jpg"
-        if frames._grab(src, ts, dest, px, lf):
-            cands.append({"ts": ts, "url": f"/cand/{aid}/{i}.jpg"})
-    if not cands:
-        _clear_candidates(aid)
-        raise HTTPException(500, "候选帧抽取失败（可能不可解码）")
+        ts = round(float(dur) * (i + 1) / (n + 1), 3)
+        cands.append({"ts": ts, "url": f"/api/asset/{aid}/preview?ts={ts}&px=480&session_id=candidates-{aid}"})
     return {"ok": True, "candidates": cands, "current_ts": facts.get("rep_ts"),
             "duration": round(float(dur), 3)}
 
@@ -1053,7 +1384,8 @@ def api_asset_reframe(aid: str, payload: dict = Body(...)):
     if not res.get("ok"):
         raise HTTPException(400, res.get("error") or "换帧失败")
     a = A.get(aid)
-    return {"ok": True, "thumb": res.get("thumb"), "thumb_v": _thumb_version(a) if a else 0}
+    return {**res, "thumb_v": _thumb_version(a) if a else 0,
+            "tagging_state": tagging_state.state(a) if a else 'pending'}
 
 
 @app.post("/api/asset/{aid}/frame_candidates/clear")
@@ -1061,6 +1393,56 @@ def api_frame_candidates_clear(aid: str):
     """取消换帧：丢弃候选图。"""
     _clear_candidates(aid)
     return {"ok": True}
+
+
+# ── 视频预览：原片流媒体 / 服务端逐帧 ──────────────────────────────────
+@app.get("/api/asset/{aid}/media")
+def api_asset_media(aid: str):
+    """大图预览的原片流媒体：FileResponse 自带 Range（拖进度条要 206）。
+    只服务已登记素材；全程只读。浏览器解不了的格式由前端自动切到 frame_at 模式。"""
+    a = A.get(aid)
+    if not a:
+        raise HTTPException(404, "素材不存在")
+    src = volumes.abspath(a)
+    if src is None or not src.exists():
+        raise HTTPException(409, "原文件离线或已删除")
+    import mimetypes
+    mt = mimetypes.guess_type(src.name)[0] or "application/octet-stream"
+    return FileResponse(
+        str(src), media_type=mt,
+        headers={"Cache-Control": "private, no-transform", "Accept-Ranges": "bytes"},
+    )
+
+
+@app.get("/api/asset/{aid}/playback")
+def api_asset_playback(aid: str):
+    """Return a read-only direct-play plan; opening a clip never starts transcoding."""
+    a = A.get(aid)
+    if not a:
+        raise HTTPException(404, "素材不存在")
+    if a.get("kind") not in ("video", "film", "red"):
+        raise HTTPException(400, "只有视频可以播放")
+    src = volumes.abspath(a)
+    if src is None or not src.exists():
+        raise HTTPException(409, "原文件离线或已删除")
+    if src.suffix.lower() in {".r3d", ".mxf", ".braw", ".ari"}:
+        return {"mode": "scrub", "status": "ready", "reason": "browser_unsupported"}
+    return {
+        "mode": "original", "status": "ready", "reason": "direct",
+        "url": f"/api/asset/{aid}/media",
+    }
+
+
+@app.get("/api/asset/{aid}/frame_at")
+async def api_asset_frame_at(aid: str, request: Request, ts: float = Query(...), px: int = Query(1280), session_id: str = ''):
+    # All native-incompatible playback shares the same bounded decoder/cache.
+    from app.routers.previews import preview
+    a = A.get(aid)
+    if not a:
+        raise HTTPException(404, '素材不存在')
+    if a['kind'] not in {'video', 'film', 'red'}:
+        raise HTTPException(400, '只有视频可以逐帧预览')
+    return await preview(aid, request, ts=ts, px=px, session_id=session_id, apply_lut=True)
 
 
 @app.post("/api/asset/{aid}/reveal")
@@ -1086,7 +1468,7 @@ def api_folder(fid: str):
     f = folders.get(fid)
     if not f:
         raise HTTPException(404, "文件夹不存在")
-    return {**f, "tags_resolved": _resolve_folder(f)}
+    return {**f, **saved_previews.folder_fields(f), "tags_resolved": _resolve_folder(f), "tagging_progress": tagging_state.progress(f)}
 
 
 @app.post("/api/folder/{fid}/tags")
@@ -1128,24 +1510,25 @@ def api_folder_fine(fid: str):
     f = folders.get(fid)
     if not f:
         raise HTTPException(404, "文件夹不存在")
-    return scanner.fine_tag(f["volume_id"], f["rel_path"])
+    return scanner.organize_assets(_asset_ids_under_folder(f), reanalyze=True)
 
 
 @app.post("/api/folder/{fid}/fill_thumbs")
-def api_folder_fill(fid: str):
+def api_folder_fill(fid: str, payload: dict = Body(default={})):
     f = folders.get(fid)
     if not f:
         raise HTTPException(404, "文件夹不存在")
-    return scanner.fill_thumbs(f["volume_id"], f["rel_path"])
+    return scanner.fill_thumbs(f["volume_id"], f["rel_path"], mode=payload.get("mode", "fill"))
 
 
 @app.post("/api/folder/{fid}/hide")
 def api_folder_hide(fid: str, payload: dict = Body(default={})):
-    f = folders.get(fid)
-    if not f:
-        raise HTTPException(404, "文件夹不存在")
-    folders.set_meta(fid, hidden=1 if payload.get("hidden", True) else 0)
-    return {"ok": True}
+    try:
+        return semantic_service.set_folder_hidden(
+            fid, bool(payload.get("hidden", True)),
+        )
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 @app.post("/api/path/hide")
@@ -1155,29 +1538,36 @@ def api_path_hide(payload: dict = Body(...)):
         raise HTTPException(400, "路径为空")
     info = volumes.identify(path)
     fid = folders.ensure(info["volume_id"], info["rel_path"])
-    folders.set_meta(fid, hidden=1 if payload.get("hidden", True) else 0)
-    return {"ok": True, "folder_id": fid}
+    result = semantic_service.set_folder_hidden(
+        fid, bool(payload.get("hidden", True)),
+    )
+    return {**result, "folder_id": fid}
 
 
 @app.get("/api/hidden")
 def api_hidden():
     rows = db.connect().execute(
-        "SELECT * FROM folders WHERE hidden=1 ORDER BY updated_at DESC, name"
+        "SELECT f.*, v.last_mount AS recorded_mount FROM folders f "
+        "LEFT JOIN volumes v ON v.volume_id=f.volume_id "
+        "WHERE f.hidden=1 ORDER BY f.updated_at DESC, f.name"
     ).fetchall()
     items = []
     for r in rows:
         f = folders._row(r)
-        m = volumes.resolve_mount(f["volume_id"])
-        items.append({**f, "path": str(m / f["rel_path"]) if m else None, "online": bool(m)})
+        # Settings only lists saved records. Probing/remounting offline disks here
+        # can block every settings panel, and is not proof needed for a file action.
+        recorded_mount = f.pop("recorded_mount", None)
+        path = str(Path(recorded_mount) / f["rel_path"]) if recorded_mount else None
+        items.append({**f, "path": path, "path_state": "recorded", "online": None})
     return {"folders": items}
 
 
 @app.post("/api/hidden/{fid}/restore")
 def api_hidden_restore(fid: str):
-    if not folders.get(fid):
-        raise HTTPException(404, "文件夹不存在")
-    folders.set_meta(fid, hidden=0)
-    return {"ok": True}
+    try:
+        return semantic_service.set_folder_hidden(fid, False)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 @app.post("/api/apply")
@@ -1188,11 +1578,13 @@ def api_apply(payload: dict = Body(...)):
         raise HTTPException(400, "没有选中对象")
     tag_ids = _ensure_tag_ids(payload) if op in ("add_tags", "remove_tags") else []
     changed_assets, changed_subtrees, scans, full_scans, cleanup_scopes, fine_assets, thumb_assets = set(), set(), [], [], [], [], []
+    organize_scans: list[tuple[str, bool]] = []
+    organize_assets: list[str] = []
     sync_scans: list[str] = []
     deleted = 0
-    fine_skipped = 0
     clear_assets: list[str] = []
     clear_folder_scopes: list[tuple[str, str]] = []
+    cover_repair_folders: set[str] = set()
     for tgt in targets:
         typ = tgt.get("type")
         if typ == "path":
@@ -1200,10 +1592,12 @@ def api_apply(payload: dict = Body(...)):
                 scans.append(tgt["path"])
             elif op == "full_scan":
                 full_scans.append(tgt["path"])
+            elif op == "organize":
+                organize_scans.append((tgt["path"], bool(payload.get("reanalyze"))))
             elif op == "hide":
                 info = volumes.identify(tgt["path"])
                 fid = folders.ensure(info["volume_id"], info["rel_path"])
-                folders.set_meta(fid, hidden=1)
+                semantic_service.set_folder_hidden(fid, True)
             elif op == "add_tags":
                 info = volumes.identify(tgt["path"])
                 scanner.ensure_current_folder(info["volume_id"], info["rel_path"])
@@ -1219,7 +1613,7 @@ def api_apply(payload: dict = Body(...)):
                 info = volumes.identify(tgt["path"])
                 cleanup_scopes.append((info["volume_id"], info["rel_path"]))
             elif op == "sync":
-                # 同步=双向对账：先扫描（新增入库+生图+补打未打标），再清理丢失。
+                # 同步=双向对账：先登记新增、准备封面并补打未完成项，再清理丢失。
                 # 任务同队列串行，扫描在前保证 搬家/改名识别 先于清理执行，标签不丢。
                 info = volumes.identify(tgt["path"])
                 sync_scans.append(tgt["path"])
@@ -1245,12 +1639,15 @@ def api_apply(payload: dict = Body(...)):
                 mnt = volumes.resolve_mount(f["volume_id"])
                 if mnt:
                     full_scans.append(str(mnt / f["rel_path"]))
+            elif op == "organize":
+                mnt = volumes.resolve_mount(f["volume_id"])
+                if mnt:
+                    organize_scans.append((
+                        str(mnt / f["rel_path"]), bool(payload.get("reanalyze")),
+                    ))
             elif op == "fine":
-                # 与 scanner.fine_tag 同一口径：文件夹打标只取有缩略图的（无图的统计为跳过）
                 _all = _asset_ids_under_folder(f, unlocked_only=True)
-                _ready = _asset_ids_under_folder(f, unlocked_only=True, require_thumb=True)
-                fine_assets += _ready
-                fine_skipped += len(_all) - len(_ready)
+                fine_assets += _all
             elif op == "thumbs":
                 thumb_assets += _asset_ids_under_folder(f, kinds=fmod.THUMBABLE_KINDS)
             elif op == "add_tags":
@@ -1267,17 +1664,21 @@ def api_apply(payload: dict = Body(...)):
                 for aid in scoped_assets:
                     A.set_fields(aid, score=score)
             elif op == "hide":
-                folders.set_meta(f["folder_id"], hidden=1)
+                semantic_service.set_folder_hidden(f["folder_id"], True)
             elif op == "delete_records":
                 for aid in scoped_assets:
-                    _delete_asset_record(aid)
+                    fid = _delete_asset_record(aid)
+                    if fid:
+                        cover_repair_folders.add(fid)
                     deleted += 1
             elif op == "clear_tagging":
                 clear_assets += scoped_assets
                 clear_folder_scopes.append((f["volume_id"], f["rel_path"]))
             elif op == "set_lut":
                 lut = payload.get("lut")
-                folders.set_lut(f["folder_id"], None if lut in ("", "原片", thumbnails.NONE_LUT, None) else lut)
+                # 文件夹“直出”必须作为显式覆盖保留下来，否则会再次落到
+                # DJI SRT / Sony / RED 的自动 LUT。
+                folders.set_lut(f["folder_id"], None if lut in ("", "继承", None) else lut)
                 changed_subtrees.add((f["volume_id"], f["rel_path"]))
                 thumb_assets += _asset_ids_under_folder(f, kinds=fmod.THUMBABLE_KINDS)
             elif op == "cleanup":
@@ -1303,6 +1704,8 @@ def api_apply(payload: dict = Body(...)):
                 changed_assets.add(aid)
             elif op == "fine":
                 fine_assets.append(aid)
+            elif op == "organize":
+                organize_assets.append(aid)
             elif op == "thumbs":
                 if a.get("kind") in fmod.THUMBABLE_KINDS:
                     thumb_assets.append(aid)
@@ -1316,7 +1719,9 @@ def api_apply(payload: dict = Body(...)):
             elif op == "clear_tagging":
                 clear_assets.append(aid)
             elif op == "delete_records":
-                _delete_asset_record(aid)
+                fid = _delete_asset_record(aid)
+                if fid:
+                    cover_repair_folders.add(fid)
                 deleted += 1
             elif op == "set_lut":
                 lut = payload.get("lut")
@@ -1329,10 +1734,13 @@ def api_apply(payload: dict = Body(...)):
         with_thumbs = bool(payload.get("with_thumbs"))
         done_ids = []
         for aid in dict.fromkeys(clear_assets):
+            before = A.get(aid) if with_thumbs and not clear_folder_scopes else None
             res = _clear_tagging(aid, with_thumbs)
             if res is True:
                 done_ids.append(aid)
                 cleared += 1
+                if before and before.get("folder_id"):
+                    cover_repair_folders.add(before["folder_id"])
             elif res is False:
                 locked_skipped += 1
         # 清文件夹时，连文件夹层挂的标签（继承来源）一起清——否则下级素材的
@@ -1354,14 +1762,26 @@ def api_apply(payload: dict = Body(...)):
         for vol, rel in dict.fromkeys(clear_folder_scopes):
             inheritance.recompute_subtree(vol, rel)
             scoped.update(_asset_ids_under_folder({"volume_id": vol, "rel_path": rel}))
+            if with_thumbs:
+                root_folder = folders.get_by_path(vol, rel)
+                if root_folder:
+                    cover_repair_folders.add(root_folder["folder_id"])
         inheritance.recompute_many([a for a in done_ids if a not in scoped])
     for vol, rel in changed_subtrees:
         inheritance.recompute_subtree(vol, rel)
     inheritance.recompute_many(changed_assets)
+    if cover_repair_folders:
+        scanner.repair_folder_covers(cover_repair_folders, include_ancestors=True)
     for path in scans:
         scanner.quick_import(path, mode="quick")
     for path in full_scans:
         scanner.quick_import(path, mode="full")
+    organize_results = []
+    for path, reanalyze in organize_scans:
+        organize_results.append(scanner.quick_import(
+            path, mode="full", title=f"打标 {Path(path).name or path}",
+            reanalyze=reanalyze,
+        ))
     for path in sync_scans:
         # 扫描任务必须先于清理任务创建（index 队列按创建顺序串行执行）
         scanner.quick_import(path, mode="full", title=f"同步 {Path(path).name or path}")
@@ -1369,26 +1789,28 @@ def api_apply(payload: dict = Body(...)):
     for vol, rel in cleanup_scopes:
         cleanup_tasks.append(scanner.cleanup_scope(vol, rel))
     thumb_task = None
+    if op == "set_lut":
+        thumb_assets = _existing_offline_preview_ids(thumb_assets)
     if thumb_assets:
-        thumb_task = tasks.create_task("thumb", "thumb_gen", "生图", list(dict.fromkeys(thumb_assets)))
+        thumb_task = saved_previews.queue(list(dict.fromkeys(thumb_assets)),
+                    mode='regenerate' if op == 'set_lut' else payload.get('mode', 'fill'))['task_id']
+    organized_assets = None
+    if organize_assets:
+        organized_assets = scanner.organize_assets(
+            organize_assets, reanalyze=bool(payload.get("reanalyze")),
+        )
     out = {"ok": True, "scanned": len(scans), "deleted": deleted, "thumb_task": thumb_task,
            "cleared": cleared, "locked_skipped": locked_skipped,
            "folder_tags_cleared": folder_tags_cleared}
-    if fine_assets or fine_skipped:
-        # 统一行为：只打有缩略图的素材，没图的跳过并汇报数量（不再整单 400 报错）
+    if organize_results or organized_assets:
+        out["organized"] = {
+            "folders": len(organize_results),
+            "assets": organized_assets,
+            "reanalyze": bool(payload.get("reanalyze")),
+        }
+    if fine_assets:
         fine_assets = list(dict.fromkeys(fine_assets))
-        rows = [a for a in (A.get(aid) for aid in fine_assets) if a]
-        ready = [a["asset_id"] for a in rows if a.get("thumb_path") and not a.get("locked")]
-        locked_n = sum(1 for a in rows if a.get("thumb_path") and a.get("locked"))
-        skipped = fine_skipped + (len(rows) - len(ready) - locked_n)
-        if not ready:
-            raise HTTPException(400, "选中对象里没有可打标的素材：请先生图（RED .R3D 未抽帧成功会被跳过）")
-        first = A.get(ready[0])
-        out["fine"] = scanner.fine_tag(first["volume_id"], asset_ids=ready) if first else None
-        if skipped:
-            out["skipped_no_thumb"] = skipped
-        if locked_n:
-            out["skipped_locked"] = locked_n
+        out["fine"] = scanner.organize_assets(fine_assets, reanalyze=True)
     if full_scans:
         out["full_scan"] = len(full_scans)
     if sync_scans:
@@ -1458,6 +1880,7 @@ def api_tags_prune(payload: dict = Body(...)):
             continue
         TG.delete(tid)
         deleted += 1
+    _audit("tags_prune", requested=len(ids), deleted=deleted)
     return {"ok": True, "deleted": deleted}
 
 
@@ -1495,13 +1918,16 @@ def api_candidate_confirm_all():
 
 
 @app.get("/api/featured")
-def api_featured(limit: int = Query(260)):
+def api_featured(limit: int = Query(120), offset: int = Query(0)):
     limit = max(1, min(limit, 500))
+    offset = max(0, int(offset))
+    conn = db.connect()
+    total = int(conn.execute("SELECT COUNT(*) FROM assets WHERE score>0").fetchone()[0])
     ids = [r[0] for r in db.connect().execute(
-        "SELECT asset_id FROM assets WHERE score>0 ORDER BY score DESC, updated_at DESC, mtime DESC LIMIT ?",
-        (limit,),
+        "SELECT asset_id FROM assets WHERE score>0 ORDER BY score DESC, updated_at DESC, mtime DESC LIMIT ? OFFSET ?",
+        (limit, offset),
     ).fetchall()]
-    return {"assets": S._hydrate(ids), "total": len(ids)}
+    return {"assets": S._hydrate(ids), "total": total, "limit": limit, "offset": offset}
 
 
 # ── Tasks / settings / export ───────────────────────────────────────────
@@ -1512,6 +1938,17 @@ def api_tasks():
     for t in snap.get("tasks", []):
         t["current_label"] = _task_current_label(t.get("current") or "")
     return snap
+
+
+@app.get("/api/task/{tid}")
+def api_task_detail(tid: str):
+    result = tasks.detail(tid)
+    if result is None:
+        raise HTTPException(404, "任务不存在")
+    export_id = (result.get("params") or {}).get("export_id")
+    if export_id:
+        result["export"] = export.export_record(export_id)
+    return result
 
 
 @app.post("/api/tasks/pause_ai")
@@ -1533,7 +1970,15 @@ def api_cancel_all():
 
 @app.post("/api/task/{tid}/{action}")
 def api_task_action(tid: str, action: str):
-    {"pause": tasks.pause_task, "resume": tasks.resume_task, "cancel": tasks.cancel_task}[action](tid)
+    if action == "dismiss":
+        if not tasks.dismiss_task_result(tid):
+            raise HTTPException(409, "这条异常不存在、已关闭或仍在运行")
+        return {"ok": True}
+    handler = {"pause": tasks.pause_task, "resume": tasks.resume_task, "cancel": tasks.cancel_task}.get(action)
+    if handler is None:
+        raise HTTPException(400, "任务操作只支持 pause / resume / cancel / dismiss")
+    if handler(tid) is False:
+        raise HTTPException(409, "任务状态已变化，或后台尚未退出；请刷新后重试")
     return {"ok": True}
 
 
@@ -1555,15 +2000,43 @@ def _lan_addresses() -> list[str]:
     return sorted(ip for ip in ips if _PRIVATE_HOST_RE.match(ip))
 
 
-def _lan_listening(ips: list[str]) -> bool:
+def _configured_port() -> int:
+    """启动器通过 YEEHX_PORT 传入实际端口；无效值安全退回默认端口。"""
+    try:
+        port = int(os.environ.get("YEEHX_PORT", "8788"))
+    except (TypeError, ValueError):
+        return 8788
+    return port if 1 <= port <= 65535 else 8788
+
+
+def _lan_listening(ips: list[str], port: int | None = None) -> bool:
     """实测服务是否真的在局域网口监听（区分"开关开了但还没重启/被防火墙拦"）。"""
+    port = port or _configured_port()
     for ip in ips[:2]:
         try:
-            with socket.create_connection((ip, 8788), timeout=0.4):
+            with socket.create_connection((ip, port), timeout=0.4):
                 return True
         except OSError:
             continue
     return False
+
+
+def _public_app_settings(cfg) -> dict:
+    """返回前端可直接回填的完整开关快照，避免保存响应缺字段造成视觉回弹。"""
+    return {
+        "auto_lut": cfg.auto_lut,
+        "card_scrub_enabled": cfg.card_scrub_enabled,
+        "lightbox_sound_enabled": cfg.lightbox_sound_enabled,
+        "startup_welcome_enabled": cfg.startup_welcome_enabled,
+        "semantic_search_enabled": cfg.semantic_search_enabled,
+        "lan_access": cfg.lan_access,
+        "lan_write_access": cfg.lan_write_access,
+        "update_check": cfg.update_check,
+        "window_mode": cfg.window_mode,
+        "ui_layout": cfg.ui_layout,
+        "ui_theme": cfg.ui_theme,
+        "settings_revision": cfg.settings_revision,
+    }
 
 
 @app.get("/api/settings")
@@ -1572,11 +2045,11 @@ def api_settings():
     lan = {"enabled": cfg.lan_access, "token": cfg.lan_token, "urls": [], "listening": None}
     if cfg.lan_access and cfg.lan_token:
         ips = _lan_addresses()
-        lan["urls"] = [f"http://{ip}:8788/?token={cfg.lan_token}" for ip in ips]
-        lan["listening"] = _lan_listening(ips)
-    return {"model": cfg.model_settings(), "provider": cfg.provider,
-            "app": {"auto_lut": cfg.auto_lut, "lan_access": cfg.lan_access,
-                    "update_check": cfg.update_check, "window_mode": cfg.window_mode}, "lan": lan}
+        port = _configured_port()
+        lan["urls"] = [f"http://{ip}:{port}/?token={cfg.lan_token}" for ip in ips]
+        lan["listening"] = _lan_listening(ips, port)
+    return {"model": cfg.model_settings(redact_secrets=True), "provider": cfg.provider,
+            "app": _public_app_settings(cfg), "lan": lan}
 
 
 @app.post("/api/settings/app")
@@ -1585,6 +2058,30 @@ def api_settings_app(payload: dict = Body(...)):
     updates: dict = {}
     if "auto_lut" in payload:
         updates["auto_lut"] = bool(payload.get("auto_lut", True))
+    if "card_scrub_enabled" in payload:
+        updates["card_scrub_enabled"] = bool(payload.get("card_scrub_enabled", True))
+    if "lightbox_sound_enabled" in payload:
+        updates["lightbox_sound_enabled"] = bool(payload.get("lightbox_sound_enabled", True))
+    if "startup_welcome_enabled" in payload:
+        updates["startup_welcome_enabled"] = bool(payload.get("startup_welcome_enabled", False))
+    if "semantic_search_enabled" in payload:
+        wanted = bool(payload.get("semantic_search_enabled", False))
+        if wanted:
+            sem = semantic_service.status()
+            if not sem.get("configured"):
+                raise HTTPException(
+                    409,
+                    "含义相似搜索尚未准备好，请使用设置页的「一键开启」完成模型检查和索引",
+                )
+        updates["semantic_search_enabled"] = wanted
+    if "ui_layout" in payload:
+        ui_layout = str(payload.get("ui_layout") or "").strip().lower()
+        if ui_layout in {"desk", "cinema"}:
+            updates["ui_layout"] = ui_layout
+    if "ui_theme" in payload:
+        ui_theme = str(payload.get("ui_theme") or "").strip().lower()
+        if ui_theme in {"noir", "ocean", "violet", "forest", "cloud"}:
+            updates["ui_theme"] = ui_theme
     if "update_check" in payload:
         updates["update_check"] = bool(payload["update_check"])
     if "window_mode" in payload:
@@ -1593,12 +2090,19 @@ def api_settings_app(payload: dict = Body(...)):
         updates["lan_access"] = bool(payload["lan_access"])
         if updates["lan_access"] and not cfg.lan_token:
             updates["lan_token"] = secrets.token_hex(6)   # 首次开启生成 12 位口令
+    if "lan_write_access" in payload:
+        updates["lan_write_access"] = bool(payload["lan_write_access"])
     if payload.get("regen_lan_token"):
         updates["lan_token"] = secrets.token_hex(6)
     if updates:
-        cfg.save_app_settings(updates)
+        try:
+            cfg.save_app_settings(updates, expected_revision=payload.get('expected_revision'))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(409, {'message': str(exc), 'app': _public_app_settings(cfg)}) from exc
+        if 'semantic_search_enabled' in updates:
+            semantic_service.settings_changed()
     cfg = get_cfg()
-    return {"ok": True, "app": {"auto_lut": cfg.auto_lut, "lan_access": cfg.lan_access}}
+    return {"ok": True, "app": _public_app_settings(cfg)}
 
 
 @app.get("/api/setup/status")
@@ -1657,7 +2161,7 @@ def _upgrade_candidates(scan_parent: Path | None = None) -> list[dict]:
             dbf = sib / "app" / "out" / "miying.sqlite"
             if not dbf.exists():
                 continue
-            c = sqlite3.connect(f"file:{dbf.as_posix()}?mode=ro", uri=True, timeout=3)
+            c = sqlite3.connect(_readonly_uri(dbf), uri=True, timeout=3)
             n = c.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
             c.close()
             if n == 0:
@@ -1784,46 +2288,82 @@ def api_upgrade_cleanup(payload: dict = Body(default={})):
 
 @app.post("/api/settings/model")
 def api_settings_model(payload: dict = Body(...)):
+    if set(payload) - {'timeout', 'temperature'}:
+        raise HTTPException(400, '连接和用途请通过 AI 连接管理保存，并从已保存的模型列表选择')
     get_cfg().save_model_settings(payload)
-    return {"ok": True, "model": get_cfg().model_settings()}
+    return {"ok": True, "model": get_cfg().model_settings(redact_secrets=True)}
+
+
+def _saved_probe(payload: dict):
+    from app.ai import connections
+    if not str(payload.get('connection_id') or '').strip():
+        raise HTTPException(400, '请先在 AI 设置中保存连接，再从保存列表选择模型')
+    try:
+        return connections.saved_config(payload)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/settings/models")
-def api_settings_models():
-    ok, models, err = vision.list_models(get_cfg())
-    return {"ok": ok, "models": models, "error": err}
+def api_settings_models(connection_id: str = Query("")):
+    """兼容入口仅返回保存列表；获取最新列表使用显式 POST。"""
+    from app.ai import connections
+    if not connection_id:
+        raise HTTPException(400, '请指定已保存的连接')
+    row = next((row for row in connections.public_settings()['connections'] if row['id'] == connection_id), None)
+    if row is None:
+        raise HTTPException(400, '连接尚未保存或已删除')
+    return {'ok': True, 'models': row.get('models', []), 'saved': True}
 
 
 @app.post("/api/models/list")
 def api_models_list(payload: dict = Body(...)):
-    """按表单值列模型（临时配置，不落盘）——设置页双卡片的「获取列表」。"""
-    import copy
-    tmp = copy.copy(get_cfg())
-    tmp.apply_model_settings(payload)
-    ok, models, err = vision.list_models(tmp)
-    return {"ok": ok, "models": models, "error": err}
+    from app.ai import connections
+    ident = str(payload.get('connection_id') or '').strip()
+    if not ident:
+        raise HTTPException(400, '请先保存连接，再获取并保存模型列表')
+    try:
+        return connections.refresh_models(ident)
+    except connections.SettingsConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/settings/models")
 def api_settings_models_post(payload: dict = Body(...)):
-    get_cfg().save_model_settings(payload)
-    return api_settings_models()
+    return api_models_list(payload)
+
+
+@app.post("/api/models/test_capabilities")
+def api_model_capabilities(payload: dict = Body(...)):
+    from app.ai import capabilities
+    return capabilities.test(_saved_probe(payload), multi_image=bool(payload.get("multi_image", True)))
 
 
 @app.get("/api/ping")
-def api_ping():
-    ok, msg = vision.ping(get_cfg())
-    return {"ok": ok, "message": msg}
+def api_ping(connection_id: str = Query(""), model: str = Query("")):
+    if not connection_id:
+        from app.ai.connections import config_for
+        try:
+            fixed = config_for('tagging')
+        except ValueError as exc:
+            return {'ok': False, 'message': str(exc)}
+        return _ping_saved_config(fixed)
+    return api_ping_post({'connection_id': connection_id, 'model': model})
 
 
 @app.post("/api/ping")
 def api_ping_post(payload: dict = Body(...)):
-    """测试连接：用临时配置探活，不落盘（想保存请走 /api/settings/model）。"""
-    import copy
-    tmp = copy.copy(get_cfg())
-    tmp.apply_model_settings(payload)
-    ok, msg = vision.ping(tmp)
-    return {"ok": ok, "message": msg}
+    """只探测已保存连接；连通不等于支持看图或转写。"""
+    return _ping_saved_config(_saved_probe(payload))
+
+
+def _ping_saved_config(fixed):
+    ok, msg = vision.ping(fixed)
+    if fixed.api_key:
+        msg = str(msg).replace(fixed.api_key, '[已隐藏]')
+    return {"ok": ok, "message": msg, 'note': '连通性不代表看图或转写能力'}
 
 
 @app.get("/api/luts")
@@ -1850,8 +2390,9 @@ def api_lut_add(payload: dict = Body(...)):
 @app.delete("/api/lut/{name}")
 def api_lut_delete(name: str):
     res = thumbnails.remove_lut_preset(name)
-    if res.get("affected"):
-        tasks.create_task("thumb", "thumb_gen", "生图", res["affected"])
+    offline_ids = _existing_offline_preview_ids(res.get("affected") or [])
+    if offline_ids:
+        saved_previews.queue(offline_ids, mode="regenerate")
     return res
 
 
@@ -1865,7 +2406,10 @@ def api_lut_delete_post(payload: dict = Body(...)):
 
 @app.post("/api/scan/cleanup")
 def api_scan_cleanup(payload: dict = Body(...)):
-    return scanner.cleanup_scope(payload["volume_id"], payload.get("rel_path") or "")
+    volume_id = str(payload.get("volume_id") or "").strip()
+    if not volume_id:
+        raise HTTPException(400, "volume_id 不能为空")
+    return scanner.cleanup_scope(volume_id, payload.get("rel_path") or "")
 
 
 @app.get("/api/ref_candidates")
@@ -1875,18 +2419,23 @@ def api_ref_candidates(q: str = Query(""), limit: int = Query(30)):
     if q:
         res = S.search(query=q, limit=limit, with_facets=False)
         for a in res.get("assets", []):
-            if a.get("thumb"):
-                items.append({"asset_id": a["asset_id"], "name": a["name"], "thumb": a["thumb"], "score": a.get("score", 0)})
-    if len(items) < limit:
+            items.append({"asset_id": a["asset_id"], "name": a["name"], "thumb": a.get("thumb", ""),
+                          "preview_url": f"/api/asset/{a['asset_id']}/preview", "score": a.get("score", 0)})
+    if not q and len(items) < limit:
         rows = db.connect().execute(
-            "SELECT asset_id,name,thumb_path,score FROM assets WHERE thumb_path IS NOT NULL AND thumb_path!='' "
-            "ORDER BY score DESC, updated_at DESC LIMIT ?",
+            "SELECT a.asset_id,a.name,a.thumb_path,a.score FROM assets a "
+            "JOIN folders fo ON fo.folder_id=a.folder_id "
+            "WHERE a.status!='ignored' AND NOT EXISTS ("
+            f" SELECT 1 FROM folders h WHERE {folders.hidden_volume_sql('h', 'fo')} AND h.hidden=1"
+            " AND (h.rel_path='' OR fo.rel_path=h.rel_path OR substr(fo.rel_path,1,length(h.rel_path)+1)=h.rel_path||'/')"
+            ") ORDER BY a.score DESC, a.updated_at DESC LIMIT ?",
             (limit - len(items),),
         ).fetchall()
         seen = {x["asset_id"] for x in items}
         for r in rows:
             if r["asset_id"] not in seen:
-                items.append({"asset_id": r["asset_id"], "name": r["name"], "thumb": r["thumb_path"], "score": r["score"]})
+                items.append({"asset_id": r["asset_id"], "name": r["name"], "thumb": r["thumb_path"],
+                              "preview_url": f"/api/asset/{r['asset_id']}/preview", "score": r["score"]})
     items.sort(key=lambda x: (-(x.get("score") or 0), x.get("name") or ""))
     return {"assets": items[:limit]}
 
@@ -1901,36 +2450,61 @@ def _expand_asset_targets(payload: dict) -> list[str]:
         elif typ == "folder":
             f = folders.get(tgt.get("id"))
             if f:
-                ids += _asset_ids_under_folder(f)
+                ids += _asset_ids_under_folder(f, visible_only=True)
         elif typ == "path":
             info = volumes.peek(tgt.get("path") or "")
             f = folders.get_by_path(info["volume_id"], info["rel_path"])
             if f:
-                ids += _asset_ids_under_folder(f)
-    return list(dict.fromkeys([x for x in ids if x]))
+                ids += _asset_ids_under_folder(f, visible_only=True)
+    unique = list(dict.fromkeys([x for x in ids if x]))
+    if not unique:
+        return []
+    visible: set[str] = set()
+    for chunk in db.chunks(unique):
+        qs = ",".join("?" * len(chunk))
+        rows = db.connect().execute(
+            f"SELECT a.asset_id FROM assets a JOIN folders fo ON fo.folder_id=a.folder_id "
+            f"WHERE a.asset_id IN ({qs}) AND NOT EXISTS ("
+            f" SELECT 1 FROM folders h WHERE {folders.hidden_volume_sql('h', 'fo')} AND h.hidden=1"
+            " AND (h.rel_path='' OR fo.rel_path=h.rel_path OR substr(fo.rel_path,1,length(h.rel_path)+1)=h.rel_path||'/')"
+            ")",
+            chunk,
+        ).fetchall()
+        visible.update(r[0] for r in rows)
+    return [asset_id for asset_id in unique if asset_id in visible]
 
 
 @app.post("/api/export")
 def api_export(payload: dict = Body(...)):
+    etype = str(payload.get("type") or "").strip()
+    if etype not in {"original", "image", "manifest"}:
+        raise HTTPException(400, "不支持的导出方式")
     target = os.path.expanduser((payload.get("target") or "").strip())
     if not target:
         raise HTTPException(400, "请选择导出目标文件夹")
     if not os.path.isabs(target):
         raise HTTPException(400, "导出目标需要绝对路径")
-    if not _path_allowed(Path(target)):
+    target_path = Path(target)
+    if os.path.lexists(target_path) and not target_path.is_dir():
+        raise HTTPException(400, "导出目标必须是文件夹，不能是普通文件")
+    if not _path_allowed(target_path):
         raise HTTPException(403, "导出目标只能在硬盘/盘符或用户目录里（拒绝系统目录）")
     ids = _expand_asset_targets(payload)
     if not ids:
         raise HTTPException(400, "选中对象里没有已登记素材（未导入的文件夹请先快扫）")
-    return export.start_export(payload["type"], ids, target, payload.get("options"))
+    try:
+        return export.start_export(etype, ids, target, payload.get("options"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/db/reset")
+@_idle_operation
 def api_db_reset(payload: dict = Body(default={})):
     if payload.get("confirm") not in ("YEEHX", "RESET"):   # RESET 兼容老脚本
         raise HTTPException(400, "需要 confirm=YEEHX")
-    if tasks.snapshot()["active"]:
-        raise HTTPException(409, "有任务正在运行，请先取消全部任务再重置数据库")
+    if tasks.busy():
+        raise HTTPException(409, "有任务正在运行，请先取消任务并等待后台停止后再重置数据库")
     wiped = 0
     if payload.get("wipe_thumbs"):
         # 账本删了之后缩略图就是孤儿文件（重扫同名覆盖、不扫白占空间），默认一起清
@@ -1968,10 +2542,20 @@ _PING_CACHE = {"t": 0.0, "ok": None, "msg": ""}
 
 def _model_health() -> dict:
     import time as _t
-    if _PING_CACHE["ok"] is None or _t.time() - _PING_CACHE["t"] > 300:   # 探活缓存 5 分钟
-        ok, msg = vision.ping(get_cfg())
-        _PING_CACHE.update(t=_t.time(), ok=ok, msg=msg)
-    return {"ok": bool(_PING_CACHE["ok"]), "message": _PING_CACHE["msg"]}
+    import hashlib
+    from app.ai.connections import config_for
+    try:
+        cfg = config_for('tagging')
+    except ValueError as exc:
+        return {'ok': False, 'message': str(exc)}
+    identity = hashlib.sha256((cfg.base_url + '\0' + cfg.model + '\0' + cfg.api_key).encode()).hexdigest()
+    if (_PING_CACHE.get('identity') != identity or _PING_CACHE['ok'] is None
+            or _t.time() - _PING_CACHE['t'] > 300):
+        ok, msg = vision.ping(cfg)
+        if cfg.api_key:
+            msg = str(msg).replace(cfg.api_key, '[已隐藏]')
+        _PING_CACHE.update(t=_t.time(), ok=ok, msg=msg, identity=identity)
+    return {'ok': bool(_PING_CACHE['ok']), 'message': _PING_CACHE['msg']}
 
 
 def _dangling_thumb_assets(conn) -> list[str]:
@@ -2026,6 +2610,10 @@ def api_checkup_clean_dangling():
     ids = _dangling_thumb_assets(conn)
     cfg = get_cfg()
     existing = {p.name for p in cfg.thumbs_dir.glob("*")} if cfg.thumbs_dir.exists() else set()
+    broken_folder_ids = [r["folder_id"] for r in conn.execute(
+        "SELECT folder_id,cover_thumb FROM folders "
+        "WHERE cover_thumb IS NOT NULL AND cover_thumb!=''"
+    ).fetchall() if r["cover_thumb"] not in existing]
 
     def _w(c):
         t = db.now()
@@ -2039,6 +2627,7 @@ def api_checkup_clean_dangling():
                 c.execute("UPDATE folders SET cover_thumb='', updated_at=? WHERE folder_id=?",
                           (t, r["folder_id"]))
     db.write(_w)
+    scanner.repair_folder_covers(broken_folder_ids, include_ancestors=True)
     _audit("clean_dangling_thumbs", assets=len(ids))
     return {"ok": True, "cleaned": len(ids)}
 
@@ -2072,13 +2661,14 @@ def api_danger_preview():
 
 
 @app.post("/api/thumbs/clear")
+@_idle_operation
 def api_thumbs_clear(payload: dict = Body(default={})):
-    """一键清空缩略图（4-2）。只删 out/thumbs/ 的派生图和库内引用，原始素材 0 接触。
-    缩略图同时是 AI 打标的输入图：清空后未重新生图前，打标会走「无可用缩略图」失败路径（预期）。"""
+    """一键清空封面缓存（4-2）。只删 out/thumbs/ 派生图和库内引用，原始素材 0 接触。
+    打标入口会在需要时自动补齐这些代表画面。"""
     if payload.get("confirm") not in ("YEEHX", "CLEAR-THUMBS"):
         raise HTTPException(400, "需要 confirm=YEEHX")
-    if tasks.snapshot()["active"]:
-        raise HTTPException(409, "有任务正在运行，请先取消全部任务再清空缩略图")
+    if tasks.busy():
+        raise HTTPException(409, "有任务正在运行，请先取消任务并等待后台停止后再清空缩略图")
     cfg = get_cfg()
     stats = _thumbs_stats()
     if cfg.thumbs_dir.exists():
@@ -2098,8 +2688,7 @@ def api_thumbs_clear(payload: dict = Body(default={})):
 
 @app.post("/api/thumbs/rebuild")
 def api_thumbs_rebuild():
-    """清空后的「立即为在线素材重新生图」：缺缩略图且所在盘在线的素材批量入 thumb 队列；
-    离线盘素材等挂载后用文件夹「补缩略图」再补。"""
+    """清空后立即为在线素材补齐封面；离线盘挂载后再通过打标入口补齐。"""
     conn = db.connect()
     online = [v["volume_id"] for v in volumes.list_volumes()
               if volumes.resolve_mount(v["volume_id"]) is not None]
@@ -2111,18 +2700,19 @@ def api_thumbs_rebuild():
             f"AND volume_id IN ({qs})", ch).fetchall()]
     if not ids:
         return {"ok": True, "count": 0, "task_id": None}
-    tid = tasks.create_task("thumb", "thumb_gen", "生图", ids)
+    tid = tasks.create_task("thumb", "thumb_gen", "补齐封面", ids)
     return {"ok": True, "count": len(ids), "task_id": tid}
 
 
 @app.post("/api/tags/clear")
+@_idle_operation
 def api_tags_clear(payload: dict = Body(default={})):
     """一键清空标签库（4-3）。scope=all 恢复出厂 / scope=taggings 只清打标关系。
     两种范围都先强制 zip 备份（含参考图）到 out/backups，备份失败不执行。"""
     if payload.get("confirm") not in ("YEEHX", "CLEAR-TAGS"):
         raise HTTPException(400, "需要 confirm=YEEHX")
-    if tasks.snapshot()["active"]:
-        raise HTTPException(409, "有任务正在运行，请先取消全部任务再清空标签库")
+    if tasks.busy():
+        raise HTTPException(409, "有任务正在运行，请先取消任务并等待后台停止后再清空标签库")
     scope = (payload.get("scope") or "all").strip()
     keep_locked = bool(payload.get("keep_locked", True))
     try:
@@ -2223,10 +2813,9 @@ def _fs_card(path: str, *, scan_counts: bool = True, volume_info: dict | None = 
                 except OSError:
                     continue
                 if isdir:
-                    if Path(e.name).suffix.lower() in fmod.PKG_EXT:
-                        direct_media += 1
-                    else:
-                        child_dirs += 1
+                    if fmod.is_ignored_library(e.name):
+                        continue
+                    child_dirs += 1
                 elif fmod.is_media(Path(e.name)):
                     direct_media += 1
         except OSError:
@@ -2236,20 +2825,26 @@ def _fs_card(path: str, *, scan_counts: bool = True, volume_info: dict | None = 
     indexed, cover, status = 0, "", ""
     if f:
         indexed = db.connect().execute("SELECT COUNT(*) FROM assets WHERE folder_id=?", (f["folder_id"],)).fetchone()[0]
-        # 封面只读持久化字段（生图任务负责写入并向祖先回填，1-3），不再现场扫子树
+        # 封面只读持久化字段（封面任务负责写入并向祖先回填，1-3），不再现场扫子树
         cover = f.get("cover_thumb") or ""
         if cover and not (get_cfg().thumbs_dir / cover).exists():
             cover = ""   # 缩略图被清除后 cover_thumb 可能指向已删文件 → 显示占位
     # 盘根（rel_path 为空）用卷显示名：Windows 盘符根 p.name 是空串，卷标才是人话
     card_name = (info["name"] if not info["rel_path"] else p.name) or str(p)
+    progress = tagging_state.progress(f) if f else {'tagged': 0, 'total': 0,
+                'scope': '本层已登记素材', 'registration_complete': False}
+    from urllib.parse import quote
     return {"name": card_name, "path": str(p), "child_dirs": child_dirs, "direct_media": direct_media,
             "imported": bool(f), "folder_id": f["folder_id"] if f else None, "indexed": indexed, "cover": cover,
+            "tagging_progress": progress, **saved_previews.folder_fields(f),
+            "preview_url": '/api/previews/folder?path=' + quote(str(p), safe=''),
             "status": status, "hidden": hidden}
 
 
 def _fs_cards_batch(vid: str, entries: list[tuple[str, str, str]]) -> list[dict]:
     """浏览页子文件夹卡片批量版（1-3）：folders/隐藏链/计数 各一条查询，
     封面只读 cover_thumb。entries = [(名字, 绝对路径, child_rel)]，隐藏的直接剔除。"""
+    from urllib.parse import quote
     if not entries:
         return []
     conn = db.connect()
@@ -2260,16 +2855,19 @@ def _fs_cards_batch(vid: str, entries: list[tuple[str, str, str]]) -> list[dict]
         for r in conn.execute(f"SELECT * FROM folders WHERE volume_id=? AND rel_path IN ({qs})",
                               [vid] + ch).fetchall():
             fol_map[r["rel_path"]] = dict(r)
-    hidden_rels = {r[0] for r in conn.execute(
-        "SELECT rel_path FROM folders WHERE volume_id=? AND hidden=1", (vid,)).fetchall()}
+    hidden_rels = folders.hidden_paths_for_volume(vid)
     counts: dict[str, int] = {}
+    progress_by = {}
     fids = [f["folder_id"] for f in fol_map.values()]
     for ch in db.chunks(fids):
         qs = ",".join("?" * len(ch))
         for r in conn.execute(
-                f"SELECT folder_id, COUNT(*) n FROM assets WHERE folder_id IN ({qs}) GROUP BY folder_id",
+                f"SELECT folder_id, COUNT(*) n, SUM({tagging_state.COMPLETE_SQL}) tagged,MIN(asset_id) preview_id "
+                f"FROM assets a WHERE folder_id IN ({qs}) GROUP BY folder_id",
                 ch).fetchall():
             counts[r["folder_id"]] = r["n"]
+            progress_by[r['folder_id']] = {'tagged': int(r['tagged'] or 0), 'total': r['n'],
+                'scope': '本层已登记素材', 'registration_complete': False, 'preview_asset_id': r['preview_id']}
 
     def _chain(relp: str) -> set:
         parts = relp.split("/") if relp else []
@@ -2281,12 +2879,17 @@ def _fs_cards_batch(vid: str, entries: list[tuple[str, str, str]]) -> list[dict]
         if _chain(child_rel) & hidden_rels:
             continue   # 自己或祖先被隐藏 → 与旧行为一致，直接不出卡
         f = fol_map.get(child_rel)
+        progress = progress_by.get((f or {}).get('folder_id'), {'tagged': 0, 'total': 0,
+                     'scope': '本层已登记素材', 'registration_complete': False})
+        preview_id = progress.get('preview_asset_id')
         cover = (f or {}).get("cover_thumb") or ""
         if cover and not (thumbs_dir / cover).exists():
             cover = ""
         cards.append({"name": name, "path": path, "child_dirs": 0, "direct_media": 0,
                       "imported": bool(f), "folder_id": f["folder_id"] if f else None,
                       "indexed": counts.get((f or {}).get("folder_id"), 0), "cover": cover,
+                      "tagging_progress": progress, **saved_previews.folder_fields(f),
+                      "preview_url": '/api/previews/folder?path=' + quote(path, safe=''),
                       "status": "", "hidden": False})
     return cards
 
@@ -2302,25 +2905,20 @@ def _fs_crumbs(dir: str) -> list[dict]:
     return crumbs
 
 
-def _index_current_layer(base: Path, vid: str, rel: str):
+def _index_current_layer(base: Path, vid: str, rel: str,
+                         *, snapshot: fmod.DirectorySnapshot | None = None):
     """Register only media in the opened folder; no recursion, no thumbnail, no AI."""
     if folders.is_hidden_path(vid, rel):
         return
-    media = []
     try:
-        for e in base.iterdir():
-            if osplat.should_skip_name(e.name):
-                continue
-            if e.is_dir() and e.suffix.lower() in fmod.PKG_EXT:
-                media.append(e)
-            elif e.is_file() and fmod.is_media(e):
-                media.append(e)
+        snapshot = snapshot or fmod.directory_snapshot(base)
+        media = [e for e in snapshot.files if not osplat.should_skip_name(e.name) and fmod.is_media(e)]
     except OSError:
         return
     if not media:
         return
     # 指纹没变就不重复登记：否则每次进文件夹都做 N 次 upsert+recompute，是浏览卡顿的最大来源
-    fp = fmod.folder_fingerprint(media)
+    fp = fmod.folder_fingerprint(media, snapshot=snapshot)
     f = folders.get_by_path(vid, rel)
     if f and f.get("fingerprint") == fp:
         return
@@ -2334,60 +2932,63 @@ def _index_current_layer(base: Path, vid: str, rel: str):
     # 1-2：浏览即登记不再同步算指纹（机械盘上 500 个新文件 = 在这个 GET 里读 8GB），
     # 登记完丢进 content_id 队列后台补算，搬家识别/去重延迟到补算完成时
     aids = [scanner.register_media_asset(vid, fid, mount, d["primary"], d["kind"], d.get("extra", {}),
-                                         compute_cid=False)
+                                         compute_cid=False, snapshot=snapshot)
             for d in descs]
     inheritance.recompute_many(aids)
     folders.set_meta(fid, fingerprint=fp, asset_count=len(descs))
-    need_cid = [a["asset_id"] for a in A.get_many(aids) if not a.get("content_id")]
-    if need_cid:
-        tasks.create_task("index", "content_id", "指纹", need_cid,
-                          scope={"volume_id": vid, "rel_path": rel})
+    # Opening a folder must remain metadata-only. Content fingerprints belong to
+    # an explicit scan, not an invisible full-media read after browsing.
 
 
 def _candidate_samples(c: dict, limit: int = 4) -> list[str]:
-    thumbs = []
-    for aid in c["hits"].get("assets", []):
-        if len(thumbs) >= limit:
-            break
-        a = A.get(aid)
-        if a and a.get("thumb_path"):
-            thumbs.append(a["thumb_path"])
+    ids = [aid for aid in c["hits"].get("assets", []) if A.get(aid)][:limit]
     for fid in c["hits"].get("folders", []):
-        if len(thumbs) >= limit:
+        if len(ids) >= limit:
             break
-        rows = db.connect().execute("SELECT thumb_path FROM assets WHERE folder_id=? AND thumb_path!='' LIMIT ?",
-                                    (fid, limit)).fetchall()
-        for x in rows:
-            if x[0]:
-                thumbs.append(x[0])
-                if len(thumbs) >= limit:
-                    break
-    return thumbs[:limit]
+        rows = db.connect().execute("SELECT asset_id FROM assets WHERE folder_id=? LIMIT ?", (fid, limit)).fetchall()
+        ids.extend(row[0] for row in rows if row[0] not in ids)
+    return [f"/api/asset/{aid}/preview?px=320" for aid in ids[:limit]]
 
 
-# _folder_cover（现场扫子树取封面）已删除：封面统一走 folders.cover_thumb 持久化字段，
-# 由生图任务写入并向祖先回填（scanner._h_thumb_gen），启动时做一次存量回填（_backfill_covers）。
+def _existing_offline_preview_ids(asset_ids: list[str]) -> list[str]:
+    """LUT edits refresh explicitly saved offline pictures, never create new ones."""
+    ids = list(dict.fromkeys(asset_ids))
+    kept = set()
+    root = get_cfg().thumbs_dir
+    for offset in range(0, len(ids), 500):
+        batch = ids[offset:offset + 500]
+        rows = db.connect().execute(
+            f"SELECT asset_id,thumb_path FROM assets WHERE asset_id IN ({','.join('?' * len(batch))}) AND thumb_path!=''",
+            batch,
+        ).fetchall()
+        kept.update(r["asset_id"] for r in rows if (root / r["thumb_path"]).is_file())
+    return [aid for aid in ids if aid in kept]
 
 
-def _asset_ids_under_folder(f: dict, *, unlocked_only: bool = False, require_thumb: bool = False,
-                            kinds: set[str] | None = None) -> list[str]:
+def _asset_ids_under_folder(f: dict, *, unlocked_only: bool = False,
+                            kinds: set[str] | None = None, visible_only: bool = False) -> list[str]:
     rel = (f.get("rel_path") or "").strip("/")
     if rel:
         sql = ("SELECT a.asset_id FROM assets a JOIN folders fo ON fo.folder_id=a.folder_id "
-               "WHERE fo.volume_id=? AND (fo.rel_path=? OR fo.rel_path LIKE ?)")
-        args: list = [f["volume_id"], rel, rel + "/%"]
+               "WHERE fo.volume_id=? AND (fo.rel_path=? OR fo.rel_path LIKE ? ESCAPE '\\')")
+        args: list = [f["volume_id"], rel, descendant_pattern(rel)]
     else:
         sql = ("SELECT a.asset_id FROM assets a JOIN folders fo ON fo.folder_id=a.folder_id "
                "WHERE fo.volume_id=?")
         args = [f["volume_id"]]
     if unlocked_only:
         sql += " AND a.locked=0"
-    if require_thumb:
-        sql += " AND a.thumb_path IS NOT NULL AND a.thumb_path!=''"
     if kinds:
         ks = sorted(kinds)
         sql += f" AND a.kind IN ({','.join('?' * len(ks))})"
         args += ks
+    if visible_only:
+        sql += (
+            " AND NOT EXISTS ("
+            f"SELECT 1 FROM folders h WHERE {folders.hidden_volume_sql('h', 'fo')} AND h.hidden=1 "
+            "AND (h.rel_path='' OR fo.rel_path=h.rel_path OR substr(fo.rel_path,1,length(h.rel_path)+1)=h.rel_path||'/')"
+            ")"
+        )
     rows = db.connect().execute(sql + " ORDER BY a.name", args).fetchall()
     return [r[0] for r in rows]
 
@@ -2400,13 +3001,26 @@ def _cards(assets_list: list[dict]) -> list[dict]:
         return []
     tmap = TG.label_map()
     eff_all = inheritance.effective_many(assets_list)
+    vols = volumes.registered_many(a['volume_id'] for a in assets_list)
+    active_tagging = tagging_state.active_states([a['asset_id'] for a in assets_list])
+    preview_states = saved_previews.states(assets_list)
     out = []
     for a in assets_list:
         eff = inheritance.named_from_effective(eff_all[a["asset_id"]], tmap)
-        out.append({"asset_id": a["asset_id"], "name": a["name"], "kind": a["kind"],
+        facts = a.get("facts") or {}
+        vol = vols.get(a["volume_id"], {})
+        out.append({"volume_label": vol.get("display_name") or vol.get("name") or "",
+                    "source_state": "unknown",
+                    "width": facts.get("width"), "height": facts.get("height"),
+                    "asset_id": a["asset_id"], "name": a["name"], "kind": a["kind"],
                     "thumb": a.get("thumb_path") or "", "thumb_v": _thumb_version(a),
+                    "preview_state": preview_states[a["asset_id"]],
                     "status": a["status"], "score": a["score"], "locked": bool(a.get("locked")),
-                    "tags": eff["tags"], "color": eff["color"], "lut": eff["lut"]})
+                    "tagging_state": tagging_state.state(a, active_tagging.get(a['asset_id'])),
+                    "preview_url": f"/api/asset/{a['asset_id']}/preview",
+                    "rel_path": a['rel_path'], "folder_id": a.get('folder_id'),
+                    "tags": eff["tags"], "color": eff["color"], "lut": eff["lut"],
+                    "duration": facts.get("duration"), "fps": facts.get("fps")})
     return out
 
 
@@ -2431,8 +3045,8 @@ def _resolve_folder(f: dict) -> dict:
 def _folder_common_tags(f: dict, tmap: dict | None = None) -> list[dict]:
     rel = (f.get("rel_path") or "").strip("/")
     if rel:
-        args = [f["volume_id"], rel, rel + "/%"]
-        scope_sql = "fo.volume_id=? AND (fo.rel_path=? OR fo.rel_path LIKE ?)"
+        args = [f["volume_id"], rel, descendant_pattern(rel)]
+        scope_sql = "fo.volume_id=? AND (fo.rel_path=? OR fo.rel_path LIKE ? ESCAPE '\\')"
     else:
         args = [f["volume_id"]]
         scope_sql = "fo.volume_id=?"
@@ -2469,14 +3083,33 @@ def _asset_detail(a: dict) -> dict:
     f = folders.get(a["folder_id"]) if a.get("folder_id") else None
     vol = volumes.get(a["volume_id"]) or {}
     src = volumes.abspath(a)
+    source_state = "offline" if src is None else ("online" if src.exists() else "missing")
+    facts = dict(a.get("facts") or {})
+    if src and src.exists() and not facts.get("capture_metadata"):
+        # DJI 视频的同名 SRT 已在扫描时持久化；普通照片/RAW（以及没有
+        # sidecar 的视频）在打开详情时读取内嵌 EXIF/QuickTime。这样旧库无需
+        # 为了新增展示再次全盘跑 ExifTool，也不会把原始元数据写回数据库。
+        embedded = metadata.embedded_capture_metadata(metadata.read_metadata(src))
+        if embedded:
+            facts["capture_metadata"] = embedded
+    if a.get("kind") in ("video", "film", "red") and src and src.exists() and not facts.get("fps"):
+        # 详情/逐帧需要真实 fps。只扩充响应，不在 GET 中改库；下次准备封面会持久化。
+        facts.update({k: v for k, v in frames.video_info(src).items() if v is not None})
+    hidden = folders.is_hidden_path(a["volume_id"], (f or {}).get("rel_path") or a["rel_path"])
     return {**{k: a[k] for k in ("asset_id", "name", "kind", "size", "status", "score", "rel_path")},
             "thumb": a.get("thumb_path") or "", "thumb_v": _thumb_version(a),
+            "preview_state": saved_previews.states([a])[a["asset_id"]], "folder_id": a.get("folder_id"),
+            "tagging_state": tagging_state.state(a, tagging_state.active_states([a['asset_id']]).get(a['asset_id'])),
+            "preview_url": f"/api/asset/{a['asset_id']}/preview",
             "auto_lut": (a.get("facts") or {}).get("auto_lut") or "",
             "locked": bool(a.get("locked")),
-            "desc_ai": a.get("desc_ai") or "", "note": a.get("note") or "", "facts": a.get("facts") or {},
+            "desc_ai": a.get("desc_ai") or "", "note": a.get("note") or "", "facts": facts,
             "volume": vol.get("display_name") or vol.get("name") or "",
             "folder": f and {"folder_id": f["folder_id"], "name": f["name"]},
-            "abspath": str(src) if src else None, "effective": eff}
+            "abspath": str(src) if src else None,
+            "folder_path": str(src.parent) if src else None,
+            "source_state": source_state, "source_available": source_state == "online",
+            "hidden": hidden, "effective": eff}
 
 
 def _clear_tagging(asset_id: str, with_thumbs: bool):
@@ -2519,10 +3152,11 @@ def _clear_tagging(asset_id: str, with_thumbs: bool):
     return True
 
 
-def _delete_asset_record(asset_id: str):
+def _delete_asset_record(asset_id: str) -> str | None:
     a = A.get(asset_id)
     if not a:
-        return
+        return None
+    folder_id = a.get("folder_id")
     thumb = a.get("thumb_path")
     if thumb:
         p = get_cfg().thumbs_dir / thumb
@@ -2536,6 +3170,7 @@ def _delete_asset_record(asset_id: str):
             if f and f.get("cover_thumb") == thumb:
                 folders.set_meta(a["folder_id"], cover_thumb="")
     A.delete(asset_id)
+    return folder_id
 
 
 def _tag_with_refs(tag: dict | None) -> dict | None:
@@ -2546,8 +3181,8 @@ def _tag_with_refs(tag: dict | None) -> dict | None:
     for ref in out.get("ref_images") or []:
         if ref.get("type") == "asset":
             a = A.get(ref.get("id"))
-            if a and a.get("thumb_path"):
-                refs.append({**ref, "url": f"/thumbs/{a['thumb_path']}", "name": a["name"]})
+            if a:
+                refs.append({**ref, "url": f"/api/asset/{a['asset_id']}/preview", "name": a["name"]})
         elif ref.get("type") == "file":
             refs.append({**ref, "url": f"/refimg/{ref.get('path')}"})
     out["refs"] = refs
@@ -2566,7 +3201,6 @@ _cfg = get_cfg()
 _cfg.thumbs_dir.mkdir(parents=True, exist_ok=True)
 _cfg.refimg_dir.mkdir(parents=True, exist_ok=True)
 _CAND_DIR = _cfg.out_dir / "cand"   # 换帧候选图（临时；选定/取消即清，与正式缩略图隔离）
-shutil.rmtree(_CAND_DIR, ignore_errors=True)   # 启动先清，扫掉上次崩溃可能残留的候选
 _CAND_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/thumbs", StaticFiles(directory=str(_cfg.thumbs_dir)), name="thumbs")
 app.mount("/refimg", StaticFiles(directory=str(_cfg.refimg_dir)), name="refimg")

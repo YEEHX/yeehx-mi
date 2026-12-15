@@ -1,5 +1,5 @@
 """换一帧（手动选代表帧）回归测试：
-候选帧抽取 → 选定写回 rep_ts → 缩略图/下载跟随 → 候选零残留 → 照片拒绝。
+候选按需取帧 → 选定只写回打标时间 → 浏览/导出保持独立 → 临时释放。
 跑法：YEEHX_MOCK=1 python3 -m pytest app/tests/test_reframe.py -q
 """
 from __future__ import annotations
@@ -51,8 +51,9 @@ def test_reframe_flow(client, tmp_path_factory):
     aid = _video_asset(client, tmp_path_factory)
     a0 = A.get(aid)
     assert a0["kind"] == "video"
-    ts0 = (a0.get("facts") or {}).get("rep_ts")
-    assert ts0 is not None, "视频缩略图应记录 rep_ts"
+    ts0 = (a0.get("facts") or {}).get("preview_ts")
+    assert ts0 is not None, "视频缩略图应记录独立的 preview_ts"
+    assert a0['facts'].get('rep_ts') is None, "生成展示图不应指定打标画面"
 
     # 候选帧：均匀铺开、时间升序、落在隔离的 out/cand/<aid>/ 目录
     cj = client.get(f"/api/asset/{aid}/frame_candidates", params={"n": 8}).json()
@@ -60,7 +61,7 @@ def test_reframe_flow(client, tmp_path_factory):
     tss = [c["ts"] for c in cj["candidates"]]
     assert tss == sorted(tss), "候选应按时间升序"
     cand_dir = get_cfg().out_dir / "cand" / aid
-    assert cand_dir.exists() and any(cand_dir.iterdir()), "候选图应已落盘"
+    assert not cand_dir.exists(), "列候选只返回时间与按需预览，不落盘"
     url0 = cj["candidates"][0]["url"]
     assert client.get(url0).status_code == 200, "候选图应能通过 /cand 路由访问（前端 <img> 依赖它）"
 
@@ -72,9 +73,9 @@ def test_reframe_flow(client, tmp_path_factory):
     assert abs(a1["facts"]["rep_ts"] - target["ts"]) < 0.01, "rep_ts 应写成选定帧"
     assert a1["thumb_path"], "换帧后仍有缩略图"
     assert not cand_dir.exists(), "选定后候选应清空（零残留）"
-    assert client.get(url0).status_code == 404, "选定后候选 URL 应失效（已清，零残留）"
+    assert not cand_dir.exists(), "释放后不保留候选文件"
 
-    # 下载走 rep_ts —— 200 + 图片即说明用新帧抽了原分辨率底图
+    # 普通下载保持独立，不偷偷跟随打标时间
     dl = client.get(f"/api/asset/{aid}/download")
     assert dl.status_code == 200 and dl.headers["content-type"].startswith("image/")
     assert len(dl.content) > 0
@@ -86,10 +87,11 @@ def test_reframe_cancel_clears(client, tmp_path_factory):
     cj = client.get(f"/api/asset/{aid}/frame_candidates", params={"n": 6}).json()
     url0 = cj["candidates"][0]["url"]
     cand_dir = get_cfg().out_dir / "cand" / aid
-    assert cand_dir.exists() and client.get(url0).status_code == 200
+    assert not cand_dir.exists() and client.get(url0).status_code == 200
     assert client.post(f"/api/asset/{aid}/frame_candidates/clear", json={}).json()["ok"]
     assert not cand_dir.exists(), "取消应清掉候选"
-    assert client.get(url0).status_code == 404, "取消后候选 URL 应失效"
+    from app.media import previews
+    assert not any(f'candidates-{aid}' in e['owners'] for e in previews._CACHE.values())
 
 
 def test_reframe_rejects_photo(client, tmp_path_factory):

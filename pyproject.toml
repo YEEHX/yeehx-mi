@@ -1,0 +1,12 @@
+[tool.pytest.ini_options]
+testpaths = ["app/tests"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+exclude = ["release/dist", "app/.venv", "app/out"]
+
+[tool.ruff.lint]
+# 第一阶段只把语法/未定义名等确定错误设为门禁，避免一次格式化覆盖现有代码风格。
+select = ["E9", "F63", "F7", "F82"]

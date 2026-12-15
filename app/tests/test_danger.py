@@ -61,7 +61,11 @@ def test_thumbs_clear_then_rebuild(client, media):
     from app import db
     d, assets = media
     cfg = get_cfg()
-    assert any(a["thumb"] for a in assets), "前置：生图任务应已产出缩略图"
+    registered = client.get("/api/fs", params={"dir": str(d)}).json()
+    assert client.post(f"/api/folder/{registered['folder']['folder_id']}/fill_thumbs").json()["ok"]
+    _wait_tasks(client)
+    assets = client.get("/api/fs", params={"dir": str(d)}).json()["assets"]
+    assert any(a["thumb"] for a in assets), "前置：用户显式生成离线小图"
     originals = {p: (p.stat().st_mtime_ns, p.stat().st_size) for p in d.glob("*.jpg")}
 
     # 错误短语 → 400；正确 → 执行
@@ -94,8 +98,14 @@ def test_thumbs_clear_then_rebuild(client, media):
 
 # ── 4-3 只清打标关系（保留词表 + 锁定素材标签） ────────────────────────
 def test_tags_clear_taggings_keeps_vocab_and_locked(client, media):
+    from app.core import assets as assets_mod
+
     _, assets = media
     locked_aid, plain_aid = assets[0]["asset_id"], assets[1]["asset_id"]
+    # 快扫按设计只给代表素材打标，三张图时第一张可能不是代表素材。这里显式
+    # 建立本测试真正需要的前置条件，避免把“锁定后保留描述”误测成代表帧选择。
+    for aid in (locked_aid, plain_aid):
+        assets_mod.set_fields(aid, desc_ai="危险区保留测试描述", status="tagged")
     for aid in (locked_aid, plain_aid):
         r = client.post(f"/api/asset/{aid}/tags", json={"names": ["危险区锁定词"]})
         assert r.status_code == 200

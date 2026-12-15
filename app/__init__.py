@@ -8,5 +8,5 @@
 这是全新自包含包，不依赖旧的 phase0。
 """
 
-__version__ = "2.1.2"
+__version__ = "3.0.0"
 APP_NAME = "玩椰 YEEHX · 觅影"

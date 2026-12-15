@@ -9,6 +9,7 @@ import time
 import cv2
 import numpy as np
 import pytest
+from app.ai.connections import snapshot_for
 from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.filterwarnings("ignore")
@@ -38,6 +39,14 @@ def _wait(client, timeout=120):
     raise AssertionError("任务超时未完成")
 
 
+def _offline_thumbs(client, root):
+    """Optional offline images are explicit; normal indexing no longer makes them."""
+    data = client.get("/api/fs", params={"dir": str(root)}).json()
+    result = client.post(f"/api/folder/{data['folder']['folder_id']}/fill_thumbs").json()
+    assert result["ok"]
+    _wait(client)
+
+
 # ── 2-1 FTS 炸掉：降级 LIKE + 标记，不再静默变少 ───────────────────────
 def test_fts_failure_degrades_not_silently(client, tmp_path_factory):
     from app import db
@@ -63,7 +72,7 @@ def test_fingerprint_error_recorded_and_retryable(client, tmp_path_factory):
     bad = _mk(root, "读不了")
     os.chmod(bad, 0o000)
     try:
-        client.get("/api/fs", params={"dir": str(root)})
+        client.post("/api/scan/quick_import", json={"root_path": str(root), "mode": "full"})
         _wait(client)
         chk = client.get("/api/checkup").json()
         assert chk["fingerprints"]["errors"] >= 1, "算不出指纹必须留痕，不能静默"
@@ -101,7 +110,7 @@ def test_fine_tag_retry_tiering(client, tmp_path_factory, monkeypatch):
 
     monkeypatch.setattr(tagging, "_run_ai", flaky)
     monkeypatch.setattr(tagging, "_apply_ai_result", lambda *a, **k: None)
-    tagging._h_fine_tag({}, aid)
+    tagging._h_fine_tag({'params_json': tagging.db.jdumps({'ai_snapshot': snapshot_for('tagging')})}, aid)
     assert calls["n"] == 3 and delays == [2, 4]
     assert A.get(aid)["status"] == "tagged"
 
@@ -114,7 +123,7 @@ def test_fine_tag_retry_tiering(client, tmp_path_factory, monkeypatch):
 
     monkeypatch.setattr(tagging, "_run_ai", offline)
     with pytest.raises(RuntimeError):
-        tagging._h_fine_tag({}, aid)
+        tagging._h_fine_tag({'params_json': tagging.db.jdumps({'ai_snapshot': snapshot_for('tagging')})}, aid)
     assert calls["n"] == 1, "卷离线必须立即停，不浪费模型调用"
     A.set_fields(aid, status="tagged")
 
@@ -123,6 +132,42 @@ def test_fine_tag_retry_tiering(client, tmp_path_factory, monkeypatch):
 def test_fs_browse_whitelist(client):
     assert client.get("/api/fs", params={"dir": "/etc"}).status_code == 403
     assert client.get("/api/fs", params={"dir": "/usr/local"}).status_code == 403
+
+
+def test_macos_volumes_is_same_library_root(client, monkeypatch):
+    """点 /Volumes 与点素材库主页必须得到同一组卡片和封面。"""
+    from app.core import osplat
+
+    monkeypatch.setattr(osplat, "IS_MAC", True)
+    home = client.get("/api/fs").json()
+    volumes_root = client.get("/api/fs", params={"dir": "/Volumes"}).json()
+
+    assert volumes_root == home
+    assert volumes_root["dir"] == ""
+
+
+def test_library_home_omits_hidden_root_cards(monkeypatch, tmp_path):
+    """隐藏整块硬盘后，素材库桌面入口不能继续显示它的根卡片。"""
+    from app import main
+
+    hidden = tmp_path / "hidden-drive"
+    visible = tmp_path / "visible-drive"
+    hidden.mkdir()
+    visible.mkdir()
+    monkeypatch.setattr(main.osplat, "IS_WIN", True)
+    monkeypatch.setattr(main.osplat, "win_drives", lambda: [hidden, visible])
+    monkeypatch.setattr(
+        main,
+        "_fs_card",
+        lambda path, scan_counts=False: {
+            "path": path,
+            "hidden": path == str(hidden),
+        },
+    )
+
+    paths = {card["path"] for card in main._root_cards()}
+    assert str(hidden) not in paths
+    assert str(visible) in paths
 
 
 def test_ref_file_whitelist(client):
@@ -137,8 +182,7 @@ def test_ref_file_whitelist(client):
 def test_export_target_whitelist(client):
     r = client.post("/api/export", json={"type": "original", "targets": [], "target": "/usr/local/x"})
     assert r.status_code == 403
-    r = client.post("/api/ai_export", json={"type": "original", "tag_ids": [], "target": "/usr/local/x"})
-    assert r.status_code == 403
+    assert client.post("/api/ai_export", json={"target": "/usr/local/x"}).status_code == 404
 
 
 # ── 局域网访问判定（纯函数单测） ───────────────────────────────────────
@@ -158,6 +202,32 @@ def test_lan_request_rules():
     assert allow("10.0.0.8", "abc123", "192.168.1.5", on)[0] is True
     empty = SimpleNamespace(lan_access=True, lan_token="")
     assert allow("192.168.1.5", "", None, empty)[1] == 401           # 无口令配置=拒，绝不裸奔
+
+
+def test_lan_read_only_post_classification():
+    """复杂查询虽用 POST 传 JSON，手机只读模式也应能搜索，但不能借机导出/建索引。"""
+    from app.main import _lan_is_read_only_request as read_only
+
+    assert read_only("GET", "/api/fs")
+    assert read_only("POST", "/api/search")
+    assert read_only("POST", "/api/ai_search")
+    assert read_only("POST", "/api/semantic/search")
+    assert not read_only("POST", "/api/export")
+    assert not read_only("POST", "/api/semantic/index")
+    assert not read_only("POST", "/api/projects/prj1/items")
+
+
+def test_lan_get_side_effects_stay_local_only():
+    from app.main import _lan_is_local_only as local_only
+
+    assert local_only("/api/dialog/export_folder", {})
+    assert local_only("/api/setup/status", {})
+    assert local_only("/api/semantic/status", {})
+    assert local_only("/api/asset/a1/frame_candidates", {})
+    assert local_only("/api/asset/a1/frame_candidates/clear", {})
+    assert local_only("/api/asset/a1/download", {"to": "desktop"})
+    assert not local_only("/api/asset/a1/download", {})
+    assert not local_only("/api/asset/a1/media", {})
 
 
 def test_lan_settings_toggle(client):
@@ -192,6 +262,22 @@ def test_checkup_shape_and_clean_dangling(client, tmp_path_factory):
     assert r["cleaned"] >= 1
     assert client.get("/api/checkup").json()["thumbs"]["dangling"] == 0
     assert not A.get(aid)["thumb_path"]
+
+
+def test_asset_detail_distinguishes_missing_original_from_cached_thumbnail(client, tmp_path_factory):
+    """外部删除原文件后，详情应明确标为失效记录，同时保留缓存封面用于识别。"""
+    root = tmp_path_factory.mktemp("失效原片提示") / "素材夹"
+    src = _mk(root, "已删除原片")
+    client.post("/api/scan/quick_import", json={"root_path": str(root), "mode": "full"})
+    _wait(client)
+    _offline_thumbs(client, root)
+    aid = client.get("/api/fs", params={"dir": str(root)}).json()["assets"][0]["asset_id"]
+    src.unlink()
+
+    detail = client.get(f"/api/asset/{aid}").json()
+    assert detail["thumb"], "缓存封面应保留，便于识别失效记录"
+    assert detail["source_state"] == "missing" and detail["source_available"] is False
+    assert client.get(f"/api/asset/{aid}/media").status_code == 409
 
 
 # ── 打标 prompt：标签库前置（吃 ollama 前缀缓存，v1.8.1 提速修复） ─────
@@ -256,7 +342,7 @@ def test_reset_db_then_pipeline_runs(client, tmp_path_factory):
     _wait(client, timeout=60)        # 修复前这里会卡满超时
     d = client.get("/api/fs", params={"dir": str(root)}).json()
     assert d["assets"], "重置后扫描必须真的登记素材"
-    assert d["assets"][0]["thumb"], "生图任务必须被泵捡起并完成"
+    assert d["assets"][0]["status"] == "tagged", "临时原片打标任务必须被泵捡起并完成"
 
 
 def test_reset_never_exposes_half_built_db(client):
@@ -310,6 +396,7 @@ def test_pump_survives_next_task_exception(client, tmp_path_factory):
         _mk(root, "泵活素材")
         client.post("/api/scan/quick_import", json={"root_path": str(root)})
         _wait(client, timeout=60)    # 旧泵：第一次异常线程即死，这里会卡满超时
+        _offline_thumbs(client, root)
         d = client.get("/api/fs", params={"dir": str(root)}).json()
         assert d["assets"] and d["assets"][0]["thumb"], "泵被异常打过后必须还活着干完活"
         assert state["boom"] == 0, "异常注入应已全部触发"

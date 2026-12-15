@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>图片找素材 · 觅影</title><link rel="icon" href="/web/觅影-logo.png"><script src="/web/theme-bootstrap.js?v=optimization-20261011"></script><link rel="stylesheet" href="/web/tool-shell.css"><link rel="stylesheet" href="/web/reference-search.css"><script src="/web/tool-shell.js?v=optimization-20261011" defer></script><script src="/web/reference-search.js" defer></script></head>
+<body data-tool-layout="single">
+<header class="tool-header"><div class="brand"><img src="/web/觅影-logo.png" alt="觅影"><span>觅影工具</span><span class="divider"></span><strong>图片找素材</strong></div><div class="header-actions"><span class="tool-badge">调用视觉模型</span></div></header>
+<main class="tool-shell"><section class="workspace">
+<div class="section-heading"><div><h1>用一张图，找库里的素材</h1><p class="subtitle">先识别主体与场景，再用关键词检索。可以修改关键词继续找。</p></div><button id="newSearch" data-tool-icon="refresh" class="button subtle" title="清空当前页面，开始新的图片查找">新查找</button></div>
+<div class="reference-input">
+<div id="dropZone" class="drop-zone" tabindex="0" role="group" aria-label="添加参考图片"><svg class="drop-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true"><rect x="7" y="7" width="34" height="34" rx="6"/><circle cx="18" cy="18" r="3"/><path d="m9 34 10-10 7 7 5-5 9 9"/></svg><h2>拖入一张参考图片</h2><p>JPG、PNG、WebP · 最多 10 MB</p><button id="chooseImage" data-tool-icon="image" class="button">选择图片</button><input id="imageFile" type="file" accept="image/jpeg,image/png,image/webp" hidden></div>
+<div class="reference-preview" id="previewWrap" hidden><img id="preview" alt="本次参考图片"><div><strong id="fileName"></strong><span id="fileInfo"></span></div><button id="replaceImage" data-tool-icon="image" class="button subtle">更换图片</button></div>
+<div class="reference-notice"><h2>点击后才调用模型</h2><p>图片会先在本机缩小并移除文件名、路径和 EXIF，再发送给当前配置的视觉模型。原图不加入素材库，也不会被修改。</p><p>启用含义搜索时，检索词会交给配置的向量服务。已发送的模型请求不会因关闭窗口撤回；结果可在这里继续查看。</p><button id="runSearch" data-tool-icon="search" class="button primary" disabled>识图并查找</button></div>
+</div>
+<p id="status" class="status" role="status" aria-live="polite">选择图片后再开始。</p>
+<section id="searchResults" class="search-results" hidden aria-labelledby="resultsTitle"><div class="results-heading"><h2 id="resultsTitle">查找结果</h2><span id="resultCount"></span><label class="thumbnail-size-control" title="Ctrl + / − 调整画面大小">图片大小 <input id="toolThumbnailSize" type="range" min="150" max="420" step="10" value="240" aria-label="缩略图大小"><output id="toolThumbnailSizeValue">240</output></label></div><form id="queryForm" class="query-row"><label class="sr-only" for="query">检索关键词</label><input id="query" type="text" placeholder="修改关键词继续查找"><button id="querySearch" data-tool-icon="search" class="button" type="submit">重新查找</button></form><p class="help">修改关键词只重新检索，不再次识别图片。打开素材详情后，这里的结果会保留。</p><p id="modelNote" class="help"></p><div id="resultGrid" class="result-grid"></div><div id="emptyResults" class="empty-state" hidden>没有匹配素材。试着精简关键词，或换一张参考图片。</div></section>
+</section></main>
+</body></html>

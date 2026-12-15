@@ -14,7 +14,10 @@ vision:
   api_base_url: https://api.openai.com/v1
   remote_api_key: ""
   api_model: ""
-  compare_model: ""                     # 留空=不对比
+  # 混合语义搜索单独使用 embedding 模型；留空即关闭，不会误拿视觉模型代替。
+  embedding_model: ""
+  embedding_base_url: ""                 # 留空=跟随当前本地/API 地址
+  embedding_timeout: 30
   timeout: 240
   temperature: 0.1
 
@@ -23,7 +26,7 @@ luts:
   "D-Log":   luts/dji_dlog_709.cube
   "D-Log M": luts/dji_dlogm_709.cube
   "S-Log3":  luts/sony_slog3_709.cube
-  "RED Log3G10": luts/nikon_nlog_709.cube
+  # RED requires a matching Log3G10 transform; never substitute a Nikon N-Log LUT.
 
 # 机型 → log 猜测表（仅供"来源·设备"识别兜底；LUT 在觅影里是手动的，不自动套）。
 camera_profile_map:

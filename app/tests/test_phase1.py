@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-pytestmark = pytest.mark.filterwarnings("ignore")
+pytestmark = [pytest.mark.filterwarnings("ignore"), pytest.mark.usefixtures("identifiable_test_volume")]
 
 
 @pytest.fixture(scope="session")
@@ -38,6 +38,14 @@ def _wait_tasks(client, timeout=120):
             return
         time.sleep(0.3)
     raise AssertionError("任务超时未完成")
+
+
+def _offline_thumbs(client, root):
+    """Optional offline images are explicit; normal indexing no longer makes them."""
+    data = client.get("/api/fs", params={"dir": str(root)}).json()
+    result = client.post(f"/api/folder/{data['folder']['folder_id']}/fill_thumbs").json()
+    assert result["ok"]
+    _wait_tasks(client)
 
 
 # ── 1-1 水合结果与旧逐条算法逐项一致 ───────────────────────────────────
@@ -126,7 +134,10 @@ def test_browse_defers_fingerprint(client, tmp_path_factory):
     _wait_tasks(client)
     n_filled = conn.execute(
         f"SELECT COUNT(*) FROM assets WHERE asset_id IN ({qs}) AND content_id!=''", aids).fetchone()[0]
-    assert n_filled == 2, "后台补算完成后指纹应填齐"
+    assert n_filled == 0, "普通浏览不应启动后台读原片内容"
+    client.post("/api/scan/quick_import", json={"root_path": str(root), "mode": "full"})
+    _wait_tasks(client)
+    assert conn.execute(f"SELECT COUNT(*) FROM assets WHERE asset_id IN ({qs}) AND content_id!=''", aids).fetchone()[0] == 2
 
 
 def test_browse_rename_keeps_tags_via_deferred_merge(client, tmp_path_factory):
@@ -155,6 +166,7 @@ def test_subfolder_cards_aggregate_and_cover(client, tmp_path_factory):
     _mk_media(base / "A" / "B", ["B0", "B1", "B2"])
     client.post("/api/scan/quick_import", json={"root_path": str(base / "A")})
     _wait_tasks(client)
+    _offline_thumbs(client, base / "A")
 
     top = client.get("/api/fs", params={"dir": str(base)}).json()
     card_a = next(c for c in top["subdirs"] if c["name"] == "A")
@@ -172,11 +184,117 @@ def test_parent_cover_bubbles_up(client, tmp_path_factory):
     _mk_media(base / "P" / "C", ["C0", "C1"])      # P 本身无直属媒体
     client.post("/api/scan/quick_import", json={"root_path": str(base / "P")})
     _wait_tasks(client)
+    _offline_thumbs(client, base / "P")
     from app.core import folders, volumes
     info = volumes.peek(str(base / "P"))
     f = folders.get_by_path(info["volume_id"], info["rel_path"])
     if f:   # P 有登记行才有封面可言（quick_import 会为根建行）
         assert f.get("cover_thumb"), "子级生图后应向上回填父夹封面"
+
+
+def test_delete_cover_record_reassigns_folder_and_parent_cover(client, tmp_path_factory):
+    """封面素材失效并删掉库记录后，当前夹和父夹都应改用仍在线的素材。"""
+    from app import db
+    from app.core import folders, volumes
+
+    base = tmp_path_factory.mktemp("封面删除补位")
+    parent = base / "父夹"
+    child = parent / "子夹"
+    _mk_media(child, ["保留素材", "待删封面"])
+    client.post("/api/scan/quick_import", json={"root_path": str(child), "mode": "full"})
+    _wait_tasks(client)
+    _offline_thumbs(client, child)
+
+    info = volumes.peek(str(child))
+    child_row = folders.get_by_path(info["volume_id"], info["rel_path"])
+    parent_rel = info["rel_path"].rsplit("/", 1)[0]
+    parent_row = folders.get_by_path(info["volume_id"], parent_rel)
+    old_cover = child_row["cover_thumb"]
+    assert old_cover and parent_row["cover_thumb"]
+    # 当前夹在多张生图时会更新到最后一张，祖先默认保留第一张；这里统一指向
+    # 待删素材，专门验证同一失效封面在整条祖先链上的补位。
+    folders.set_meta(parent_row["folder_id"], cover_thumb=old_cover)
+
+    victim = db.connect().execute(
+        "SELECT asset_id,name FROM assets WHERE folder_id=? AND thumb_path=?",
+        (child_row["folder_id"], old_cover),
+    ).fetchone()
+    assert victim
+    os.remove(child / victim["name"])  # 模拟先在 Finder 删除原文件
+    res = client.post("/api/apply", json={
+        "targets": [{"type": "asset", "id": victim["asset_id"]}],
+        "op": "delete_records",
+    }).json()
+    assert res["deleted"] == 1
+
+    new_child_cover = folders.get(child_row["folder_id"])["cover_thumb"]
+    new_parent_cover = folders.get(parent_row["folder_id"])["cover_thumb"]
+    remaining = db.connect().execute(
+        "SELECT thumb_path FROM assets WHERE folder_id=?", (child_row["folder_id"],)
+    ).fetchone()[0]
+    assert new_child_cover == remaining and new_child_cover != old_cover
+    assert new_parent_cover == remaining, "父级不能继续指向已删除素材的旧封面"
+
+    card = client.get("/api/fs", params={"dir": str(parent)}).json()["subdirs"][0]
+    assert card["cover"] == remaining
+
+
+def test_retag_repairs_empty_folder_cover_without_regenerating_thumbs(client, tmp_path_factory):
+    """素材已有缩略图时，重新打标也要补回空的文件夹封面。"""
+    from app import db
+    from app.core import folders, volumes
+
+    root = tmp_path_factory.mktemp("重新打标补封面") / "素材夹"
+    _mk_media(root, ["已有图一", "已有图二"])
+    client.post("/api/scan/quick_import", json={"root_path": str(root), "mode": "full"})
+    _wait_tasks(client)
+    _offline_thumbs(client, root)
+
+    info = volumes.peek(str(root))
+    folder = folders.get_by_path(info["volume_id"], info["rel_path"])
+    before = {r[0]: r[1] for r in db.connect().execute(
+        "SELECT asset_id,thumb_path FROM assets WHERE folder_id=?", (folder["folder_id"],)
+    ).fetchall()}
+    assert before and all(before.values())
+    folders.set_meta(folder["folder_id"], cover_thumb="")
+
+    client.post("/api/scan/quick_import", json={"root_path": str(root), "mode": "full"})
+    _wait_tasks(client)
+
+    repaired = folders.get(folder["folder_id"])["cover_thumb"]
+    after = {r[0]: r[1] for r in db.connect().execute(
+        "SELECT asset_id,thumb_path FROM assets WHERE folder_id=?", (folder["folder_id"],)
+    ).fetchall()}
+    assert repaired in set(before.values()), "应复用现有缩略图补封面，不应再次调用模型"
+    assert after == before, "封面补位不应重新生成或改写素材缩略图"
+
+
+def test_cover_backfill_v2_repairs_existing_empty_cover(client, tmp_path_factory):
+    """升级到修复版后，启动后台维护应自动修好已经形成的空封面。"""
+    from app import db, main
+    from app.core import folders, volumes
+
+    root = tmp_path_factory.mktemp("历史空封面") / "素材夹"
+    _mk_media(root, ["历史素材一", "历史素材二"])
+    client.post("/api/scan/quick_import", json={"root_path": str(root), "mode": "full"})
+    _wait_tasks(client)
+    _offline_thumbs(client, root)
+
+    info = volumes.peek(str(root))
+    folder = folders.get_by_path(info["volume_id"], info["rel_path"])
+    valid_thumbs = {r[0] for r in db.connect().execute(
+        "SELECT thumb_path FROM assets WHERE folder_id=?", (folder["folder_id"],)
+    ).fetchall()}
+    folders.set_meta(folder["folder_id"], cover_thumb="")
+    db.write(lambda c: c.execute("DELETE FROM app_state WHERE key='cover_backfill_v2'"))
+
+    main._backfill_covers()
+
+    assert folders.get(folder["folder_id"])["cover_thumb"] in valid_thumbs
+    marker = db.connect().execute(
+        "SELECT value FROM app_state WHERE key='cover_backfill_v2'"
+    ).fetchone()
+    assert marker and marker[0] == "done"
 
 
 # ── 1-5 标签库缓存 ─────────────────────────────────────────────────────

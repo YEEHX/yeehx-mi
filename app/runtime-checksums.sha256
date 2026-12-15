@@ -1,0 +1,5 @@
+# python-build-standalone 20260623 官方 SHA256SUMS 中与觅影启动器对应的三项：
+# https://github.com/astral-sh/python-build-standalone/releases/download/20260623/SHA256SUMS
+41df7d3ae4757e84b97874f76d634268456aaa271740d33f968d826374998fb7  cpython-3.12.13+20260623-aarch64-apple-darwin-install_only_stripped.tar.gz
+a6bbea996c5f14eb55ab275889d2df45408deec504b4a7219d7b59c045b2555e  cpython-3.12.13+20260623-x86_64-apple-darwin-install_only_stripped.tar.gz
+de3e362376859b060fa8b856c434efa81fcf6d4ede3d6e177c7e2169670cac50  cpython-3.12.13+20260623-x86_64-pc-windows-msvc-install_only_stripped.tar.gz

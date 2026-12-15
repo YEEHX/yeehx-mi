@@ -1,0 +1,2 @@
+# Windows 批处理按字节保留 CRLF；CR 是行尾组成部分，不是尾随空格。
+*.bat -text whitespace=cr-at-eol

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>参考图导出 · 觅影</title>
+  <link rel="icon" href="/web/觅影-logo.png">
+  <script src="/web/theme-bootstrap.js?v=optimization-20261011"></script>
+  <link rel="stylesheet" href="/web/tool-shell.css">
+  <link rel="stylesheet" href="/web/reference-spec.css">
+  <script src="/web/tool-shell.js?v=optimization-20261011" defer></script>
+  <script src="/web/reference-spec.js" defer></script>
+</head>
+<body data-tool-layout="split">
+  <header class="tool-header">
+    <div class="brand"><img src="/web/觅影-logo.png" alt="觅影"><span>觅影工具</span><span class="divider"></span><strong>参考图导出</strong></div>
+    <div class="header-actions"><span class="local-badge"><span></span>本地处理</span></div>
+  </header>
+  <main class="tool-shell">
+    <section class="workspace" aria-labelledby="workspaceTitle">
+      <div class="section-heading"><div><p class="eyebrow">REFERENCE IMAGE</p><h1 id="workspaceTitle">完整画面，合适规格。</h1><p class="subtitle">只生成副本。保留主体，不裁剪、不拉伸、不调色。</p></div><span class="step-badge">01 / 添加图片</span></div>
+      <div id="dropZone" class="drop-zone" tabindex="0" role="group" aria-label="拖入图片区域">
+        <svg class="drop-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true"><rect x="7" y="7" width="34" height="34" rx="6"/><circle cx="18" cy="18" r="3"/><path d="m9 34 10-10 7 7 5-5 9 9"/><path d="M24 3v7M24 38v7M3 24h7M38 24h7"/></svg>
+        <h2>把图片拖到这里</h2><p>支持从桌面或访达拖入多张图片，自动预检</p>
+        <div class="button-row"><button id="chooseFiles" data-tool-icon="image" class="button">选择图片</button><button id="chooseFolder" data-tool-icon="folder" class="button subtle">选择文件夹</button></div>
+        <p class="format-note">JPG · PNG · HEIC · TIFF · WebP · ARW · CR3 · CR2 · NEF · DNG · RAF</p>
+      </div>
+      <div id="folderOptions" class="folder-options" hidden><div><span class="field-label">批量来源</span><span id="folderPath" class="path"></span></div><label><input id="recursive" type="checkbox">包含子文件夹</label><label><input id="excludeGenerated" type="checkbox" checked>排除已生成的规格图</label></div>
+      <div class="results-heading"><h2>预检与处理结果 <span id="fileCount">0</span></h2><button id="clearFiles" class="button subtle" disabled>新一批</button></div>
+      <div id="estimatePanel" class="estimate-panel" hidden><span id="estimateSummary" role="status" aria-live="polite">预估大小尚未计算</span><div><button id="estimateAll" class="text-button" hidden>估算全部</button><button id="estimateStop" class="text-button" hidden>停止估算</button></div></div>
+      <div id="emptyState" class="empty-state">添加图片后，这里会显示尺寸、补边和逐张处理结果。</div>
+      <div id="resultsWrap" class="results-wrap" hidden><table><thead><tr><th>图片 / 原位置</th><th>尺寸与补边</th><th>状态</th><th><span class="sr-only">操作</span></th></tr></thead><tbody id="rows"></tbody></table></div>
+      <div id="pagination" class="pagination" hidden><button id="previousPage" class="button subtle">上一页</button><span id="pageLabel"></span><button id="nextPage" class="button subtle">下一页</button></div>
+      <p id="status" class="status" role="status" aria-live="polite">等待添加图片</p>
+      <details id="jobDetails" class="job-details" hidden><summary>处理详情</summary><p>需要留档时再导出清单，平时不会额外生成清单文件。再次导出会更新同一份。</p><button id="exportList" class="text-button" title="按需生成处理清单，并在访达中显示">导出处理清单</button><span id="listNotice" role="status" aria-live="polite"></span></details>
+    </section>
+    <aside class="recipe" aria-labelledby="recipeTitle">
+      <div class="recipe-heading"><span class="step-badge">02 / 导出规格</span><h2 id="recipeTitle">参考图预设</h2></div>
+      <label class="field-label" for="preset">平台预设</label><select id="preset"><option value="seedance">Seedance 2.0 / 2.5 · 保守规格</option><option value="custom">自定义</option></select>
+      <p class="preset-summary" id="presetSummary">长边 ≤4096 px · 严格小于 30 MB<br>宽高比 0.4–2.5</p>
+      <div class="control-group"><span class="field-label">输出格式</span><div class="format-switch" role="group" aria-label="输出格式"><button id="formatJPEG" type="button" class="selected" aria-pressed="true">JPG</button><button id="formatPNG" type="button" aria-pressed="false">PNG</button></div><div id="qualityControl" class="quality-control"><label for="jpegQuality">JPG 质量 <output id="qualityValue" for="jpegQuality">92</output></label><input id="jpegQuality" type="range" min="92" max="100" step="1" value="92" aria-describedby="qualityHelp"><div class="range-labels"><span>较小体积</span><span>更多细节</span></div><p id="qualityHelp" class="help">92 起步，在原有画质底线内尽量减小体积。数值不是视觉质量百分比，100 也不是无损。</p></div><p id="encodingNote" class="help">JPG 有损，主体像素检查在编码前完成。</p></div>
+      <div class="control-group"><label class="field-label" for="longEdgePreset">图片长边</label><select id="longEdgePreset"><option value="2048">2048 px · 体积较小</option><option value="3072">3072 px</option><option value="4096" selected>4096 px · 保守预设</option><option value="custom">自定义（展开下方设置）</option></select><p class="help">完整保留画面。想进一步减小体积，可降低长边。预估来自本地试编码，不生成文件。</p></div>
+      <div class="control-group"><label class="field-label" for="padding">纯色补边</label><select id="padding"><option value="edge">边缘平均色</option><option value="white">白色</option><option value="black">黑色</option></select><p class="help">只在需要时补边，超宽图完整保留；小图补至 300 px，不放大主体。</p></div>
+      <div class="control-group"><label class="field-label" for="outputDir">输出位置</label><div class="path-control"><input id="outputDir" type="text" placeholder="每张原图所在文件夹" aria-label="输出文件夹绝对路径"><button id="chooseOutput" class="icon-button" title="选择统一输出文件夹" aria-label="选择输出文件夹">…</button></div><button id="resetOutput" class="text-button small">恢复为各原图所在文件夹</button><p class="help">文件名加「_AI规格」，重名自动编号。</p></div>
+      <div class="control-group"><label class="checkbox-label"><input id="privacy" type="checkbox" checked><span>去除 GPS 等隐私元数据</span></label><p class="help">保留正确显示所需的色彩描述。关闭后保留可兼容 EXIF；RAW 不复制 MakerNotes。</p></div>
+      <details id="advanced"><summary>自定义尺寸、体积与比例</summary><div class="advanced-grid">
+        <label>最长边 / px<input id="maxLongEdge" type="number" min="16" max="16384" value="4096"></label>
+        <label>最短边 / px<input id="minShortEdge" type="number" min="1" value="300"></label>
+        <label>体积上限 / MB<input id="maxMB" type="number" min="0.002" max="200" step="0.1" value="30"></label>
+        <label>最小比例<input id="minRatio" type="number" min="0.01" step="0.01" value="0.4"></label>
+        <label>最大比例<input id="maxRatio" type="number" min="0.01" step="0.01" value="2.5"></label>
+        <label>竖图补边目标<input id="padMinRatio" type="number" min="0.01" step="0.01" value="0.42"></label>
+        <label>横图补边目标<input id="padMaxRatio" type="number" min="0.01" step="0.01" value="2.4"></label>
+      </div><p class="help">比例为宽 ÷ 高。补边目标留在规则内部。体积不足时进一步缩小主体，JPG 质量不低于 92。</p></details>
+      <details class="source-note"><summary>规则来源与处理边界</summary><p id="sourceNote"></p><a id="sourceLink" target="_blank" rel="noopener noreferrer">查看官方来源 ↗</a><p>高位深 / HDR / CMYK、多页或动态图会单独报错，不自动调色、截位或取第一帧。含透明通道的图片使用 PNG。</p><p>RAW 使用相机白平衡和解码器默认曲线，不叠加风格，不等同于相机 JPG。未来人物参考套装只预留接口，本次无在线生成、无积分消耗。</p></details>
+    </aside>
+  </main>
+  <footer class="export-bar"><div class="export-info"><strong id="summary">先添加需要处理的图片</strong><span id="progressText">原文件始终只读</span><progress id="progress" max="100" value="0" hidden aria-label="导出进度"></progress></div><div class="export-actions"><button id="stopButton" data-tool-icon="close" class="button subtle" hidden>停止</button><button id="resumeButton" class="button subtle" hidden>继续未完成项</button><button id="exportButton" data-tool-icon="export" class="button primary" disabled>导出副本</button></div></footer>
+</body>
+</html>

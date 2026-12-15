@@ -10,9 +10,9 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 from functools import lru_cache
 from pathlib import Path
+from app.media import cancellation, storage
 
 _REDLINE: str | None = None
 
@@ -57,20 +57,37 @@ def available() -> bool:
     return redline_exe() is not None
 
 
-@lru_cache(maxsize=512)
+def _execution_failure(action: str, exc: Exception) -> dict:
+    detail = str(exc)
+    if isinstance(exc, OSError) and (exc.errno == 86 or "Bad CPU type" in detail):
+        return {"error": "RED 解码器与当前 Mac 架构不兼容，暂时无法读取此格式", "diagnostic": detail}
+    return {"error": f"REDline {action}失败: {detail}", "diagnostic": detail}
+
+
 def probe(path_str: str) -> dict:
+    path = Path(path_str)
+    try:
+        st = path.stat()
+        stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    except OSError:
+        stamp = ()
+    return dict(_probe_cached(path_str, stamp))
+
+
+@lru_cache(maxsize=512)
+def _probe_cached(path_str: str, stamp: tuple) -> dict:
     """Read lightweight clip metadata with REDline --printMeta."""
     exe = redline_exe()
     if not exe:
         return {"error": "未找到 REDline，请安装 REDCINE-X PRO 或设置 YEEHX_REDLINE"}
     path = Path(path_str)
     try:
-        proc = subprocess.run(
+        proc = cancellation.run(
             [exe, "--i", str(path), "--printMeta", "1"],
             capture_output=True, text=True, timeout=90,
         )
     except (subprocess.SubprocessError, OSError) as exc:
-        return {"error": f"REDline 元数据读取失败: {exc}"}
+        return _execution_failure("元数据读取", exc)
 
     text = (proc.stdout or "") + "\n" + (proc.stderr or "")
     meta: dict = {"raw": text, "returncode": proc.returncode}
@@ -136,7 +153,7 @@ def extract_log_tiff(
     res = _render_res(path, max_px=max_px, fullres=fullres)
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory() as td:
+    with storage.workspace("red-decode") as td:
         tmpdir = Path(td)
         cmd = [
             exe,
@@ -151,11 +168,11 @@ def extract_log_tiff(
             "--useRMD", "2",              # color defaults only when RMD exists
         ]
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            proc = cancellation.run(cmd, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             return False, {"error": "REDline 抽帧超时", "frame": frame, "res": res}
         except (subprocess.SubprocessError, OSError) as exc:
-            return False, {"error": f"REDline 抽帧失败: {exc}", "frame": frame, "res": res}
+            return False, {**_execution_failure("抽帧", exc), "frame": frame, "res": res}
 
         outs = sorted(
             [p for p in tmpdir.rglob("*") if p.suffix.lower() in (".tif", ".tiff")],
